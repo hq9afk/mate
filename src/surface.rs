@@ -13,7 +13,8 @@ use wayland_client::{
 
 use crate::{app::App, geometry::Rect};
 
-const SQUARE_SIZE: f64 = 200.0;
+/// Character height in logical pixels.
+const CHARACTER_HEIGHT: f64 = 500.0;
 
 /// A full-output, input-transparent overlay that never takes keyboard focus.
 pub fn create_layer(compositor: &CompositorState, layer_shell: &LayerShell, qh: &QueueHandle<App>) -> LayerSurface {
@@ -29,14 +30,19 @@ pub fn create_layer(compositor: &CompositorState, layer_shell: &LayerShell, qh: 
 }
 
 impl App {
-    /// Input lands only on the square, or on the whole surface while dragging so fast motion can't escape it.
+    /// Input lands only on the character's outline, or on the whole surface while dragging so fast motion
+    /// can't escape it.
     pub fn update_input_region(&self) {
         let Ok(region) = Region::new(&self.compositor) else { return };
         if self.drag.is_some() {
             region.add(0, 0, self.width as i32, self.height as i32);
         } else {
-            let s = self.square;
-            region.add(s.x.floor() as i32, s.y.floor() as i32, s.w.ceil() as i32, s.h.ceil() as i32);
+            for r in self.silhouette.rects(self.character) {
+                // Round outwards so neighbouring bands overlap instead of leaving 1 px gaps.
+                let (x0, y0) = (r.x.floor() as i32, r.y.floor() as i32);
+                let (x1, y1) = ((r.x + r.w).ceil() as i32, (r.y + r.h).ceil() as i32);
+                region.add(x0, y0, (x1 - x0).max(1), y1 - y0);
+            }
         }
         self.layer.set_input_region(Some(region.wl_region()));
         self.layer.commit();
@@ -95,14 +101,10 @@ impl LayerShellHandler for App {
         self.width = w;
         self.height = h;
         if first {
-            self.square = Rect {
-                x: (w as f64 - SQUARE_SIZE) / 2.0,
-                y: (h as f64 - SQUARE_SIZE) / 2.0,
-                w: SQUARE_SIZE,
-                h: SQUARE_SIZE,
-            };
+            let (cw, ch) = (CHARACTER_HEIGHT * self.aspect, CHARACTER_HEIGHT);
+            self.character = Rect { x: (w as f64 - cw) / 2.0, y: (h as f64 - ch) / 2.0, w: cw, h: ch };
         }
-        self.square = self.square.clamp_within(w as f64, h as f64);
+        self.character = self.character.clamp_within(w as f64, h as f64);
         self.resize_buffers();
         self.update_input_region();
         self.request_redraw(qh);

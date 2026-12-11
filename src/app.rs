@@ -8,7 +8,10 @@ use smithay_client_toolkit::{
 };
 use wayland_client::{QueueHandle, protocol::wl_pointer::WlPointer};
 
-use crate::{geometry::Rect, render::Renderer};
+use crate::{
+    geometry::{Rect, Silhouette},
+    render::Renderer,
+};
 
 pub struct App {
     pub registry_state: RegistryState,
@@ -27,7 +30,10 @@ pub struct App {
     pub height: u32,
     pub scale: i32,
 
-    pub square: Rect,
+    pub character: Rect,
+    pub silhouette: Silhouette,
+    /// Model width divided by height, for sizing `character`.
+    pub aspect: f64,
     /// Pointer offset from the square's top-left corner while dragging.
     pub drag: Option<(f64, f64)>,
 
@@ -59,7 +65,7 @@ impl App {
         let surface = self.layer.wl_surface();
         surface.frame(qh, FrameCallbackData(surface.clone()));
         self.frame_pending = true;
-        self.renderer.draw(self.square, self.width as f64, self.height as f64);
+        self.renderer.draw(self.character, self.scale.max(1) as f64);
     }
 }
 

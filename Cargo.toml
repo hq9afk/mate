@@ -9,6 +9,8 @@ path = "src/main.rs"
 
 [dependencies]
 env_logger = "0.11.13"
+glam = "0.34.3"
+gltf = "1.4.1"
 log = "0.4.35"
 pollster = "1.0.3"
 raw-window-handle = "0.6.2"

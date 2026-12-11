@@ -50,14 +50,14 @@ impl PointerHandler for App {
             }
             let (px, py) = event.position;
             match event.kind {
-                PointerEventKind::Press { button: BTN_LEFT, .. } if self.square.contains(px, py) => {
-                    self.drag = Some((px - self.square.x, py - self.square.y));
+                PointerEventKind::Press { button: BTN_LEFT, .. } if self.character.contains(px, py) => {
+                    self.drag = Some((px - self.character.x, py - self.character.y));
                     self.update_input_region();
                 }
                 PointerEventKind::Motion { .. } => {
                     if let Some((dx, dy)) = self.drag {
-                        self.square =
-                            Rect { x: px - dx, y: py - dy, ..self.square }.clamp_within(self.width as f64, self.height as f64);
+                        self.character =
+                            Rect { x: px - dx, y: py - dy, ..self.character }.clamp_within(self.width as f64, self.height as f64);
                         self.request_redraw(qh);
                     }
                 }

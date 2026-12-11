@@ -1,22 +1,39 @@
-// Draws one rectangle given in normalized device coordinates.
-struct Quad {
-    // x0, y0, x1, y1 in NDC
-    bounds: vec4<f32>,
-    // premultiplied RGBA
+// Unlit glTF base colour: the KHR_materials_unlit fallback VRM exporters write for MToon.
+
+@group(0) @binding(0) var<uniform> view_proj: mat4x4<f32>;
+
+struct Material {
     color: vec4<f32>,
+    // 0 opaque, 1 mask, 2 blend
+    mode: u32,
+    cutoff: f32,
 }
 
-@group(0) @binding(0) var<uniform> quad: Quad;
+@group(1) @binding(0) var<uniform> material: Material;
+@group(1) @binding(1) var base_tex: texture_2d<f32>;
+@group(1) @binding(2) var base_sampler: sampler;
+
+struct VertexOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+}
 
 @vertex
-fn vs_main(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
-    // Triangle strip corners: (0,0) (1,0) (0,1) (1,1)
-    let x = select(quad.bounds.x, quad.bounds.z, (i & 1u) == 1u);
-    let y = select(quad.bounds.y, quad.bounds.w, (i & 2u) == 2u);
-    return vec4<f32>(x, y, 0.0, 1.0);
+fn vs_main(@location(0) position: vec3<f32>, @location(1) uv: vec2<f32>) -> VertexOut {
+    var out: VertexOut;
+    out.clip = view_proj * vec4<f32>(position, 1.0);
+    out.uv = uv;
+    return out;
 }
 
 @fragment
-fn fs_main() -> @location(0) vec4<f32> {
-    return quad.color;
+fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
+    let c = textureSample(base_tex, base_sampler, in.uv) * material.color;
+    if material.mode == 1u && c.a < material.cutoff {
+        discard;
+    }
+    if material.mode == 2u {
+        return vec4<f32>(c.rgb * c.a, c.a);
+    }
+    return vec4<f32>(c.rgb, 1.0);
 }

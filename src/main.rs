@@ -1,10 +1,16 @@
 mod app;
 mod geometry;
 mod input;
+mod model;
 mod render;
 mod surface;
 
-use std::{ffi::c_void, ptr::NonNull};
+use std::{
+    ffi::c_void,
+    path::{Path, PathBuf},
+    ptr::NonNull,
+    time::Instant,
+};
 
 use smithay_client_toolkit::{
     compositor::CompositorState, output::OutputState, registry::RegistryState, seat::SeatState,
@@ -13,11 +19,22 @@ use smithay_client_toolkit::{
 use wayland_client::{Connection, Proxy, globals::registry_queue_init};
 
 use app::App;
-use geometry::Rect;
+use geometry::{Rect, Silhouette};
+use model::Model;
 use render::Renderer;
+
+/// Horizontal bands in the click-through outline.
+const SILHOUETTE_BANDS: usize = 64;
 
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+
+    let path = model_path();
+    let started = Instant::now();
+    let model = Model::load(&path).unwrap_or_else(|e| fail(&format!("cannot load model: {e}")));
+    log::info!("loaded {} in {:.2?}", path.display(), started.elapsed());
+    let size = model.max - model.min;
+    let silhouette = Silhouette::new(model.front_points(), SILHOUETTE_BANDS);
 
     let conn = Connection::connect_to_env().unwrap_or_else(|e| fail(&format!("cannot connect to Wayland: {e}")));
     let (globals, mut queue) =
@@ -33,7 +50,9 @@ fn main() {
     let wl_surface = NonNull::new(layer.wl_surface().id().as_ptr() as *mut c_void).expect("null wl_surface");
     // SAFETY: both pointers come from live objects owned by `conn` and `layer`, which outlive the renderer
     // (`App` drops `renderer` before `layer`, and `conn` lives until the end of `main`).
-    let renderer = unsafe { Renderer::new(display, wl_surface) };
+    let renderer = unsafe { Renderer::new(display, wl_surface, &model) };
+    // Everything the GPU needs is uploaded; free the CPU copy.
+    drop(model);
 
     let mut app = App {
         registry_state: RegistryState::new(&globals),
@@ -46,7 +65,9 @@ fn main() {
         width: 0,
         height: 0,
         scale: 1,
-        square: Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 },
+        character: Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 },
+        silhouette,
+        aspect: (size.x / size.y) as f64,
         drag: None,
         frame_pending: false,
         dirty: false,
@@ -59,6 +80,18 @@ fn main() {
         }
     }
     log::info!("layer surface closed, exiting");
+}
+
+/// First argument, else the installed default, else the copy in the source tree for development.
+fn model_path() -> PathBuf {
+    if let Some(arg) = std::env::args_os().nth(1) {
+        return arg.into();
+    }
+    let installed = Path::new("/usr/share/mate/keqing.vrm");
+    if installed.exists() {
+        return installed.into();
+    }
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("asset/keqing.vrm")
 }
 
 fn fail(msg: &str) -> ! {
