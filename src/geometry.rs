@@ -1,4 +1,4 @@
-/// Axis-aligned rectangle in surface-local logical pixels.
+/// Axis-aligned rectangle in logical pixels.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Rect {
     pub x: f64,
@@ -8,19 +8,26 @@ pub struct Rect {
 }
 
 impl Rect {
-    /// Half-open on the far edges, matching how `wl_region` covers pixels.
-    pub fn contains(&self, px: f64, py: f64) -> bool {
-        px >= self.x && py >= self.y && px < self.x + self.w && py < self.y + self.h
+    /// Squared distance from a point to the rectangle; zero inside.
+    pub fn distance_sq(&self, px: f64, py: f64) -> f64 {
+        let dx = (self.x - px).max(px - (self.x + self.w)).max(0.0);
+        let dy = (self.y - py).max(py - (self.y + self.h)).max(0.0);
+        dx * dx + dy * dy
     }
 
-    /// Moves the rectangle so it lies inside a `width` x `height` area; pins to the top-left if it is bigger.
-    pub fn clamp_within(self, width: f64, height: f64) -> Rect {
+    /// Moves the rectangle so it lies inside `area`; pins to the area's top-left if it is bigger.
+    pub fn clamp_within(self, area: Rect) -> Rect {
         Rect {
-            x: self.x.min(width - self.w).max(0.0),
-            y: self.y.min(height - self.h).max(0.0),
+            x: self.x.min(area.x + area.w - self.w).max(area.x),
+            y: self.y.min(area.y + area.h - self.h).max(area.y),
             ..self
         }
     }
+}
+
+/// Index of the area containing the point, or else the nearest one.
+pub fn area_at(areas: &[Rect], px: f64, py: f64) -> Option<usize> {
+    (0..areas.len()).min_by(|&a, &b| areas[a].distance_sq(px, py).total_cmp(&areas[b].distance_sq(px, py)))
 }
 
 /// Coarse outline of a shape: horizontal bands, each with the left and right extent of the points in it.
@@ -52,7 +59,7 @@ impl Silhouette {
 
 #[cfg(test)]
 mod tests {
-    use super::{Rect, Silhouette};
+    use super::{Rect, Silhouette, area_at};
 
     #[test]
     fn silhouette_bands() {
@@ -66,29 +73,45 @@ mod tests {
 
     const R: Rect = Rect { x: 10.0, y: 20.0, w: 100.0, h: 50.0 };
 
-    #[test]
-    fn contains_edges() {
-        assert!(R.contains(10.0, 20.0));
-        assert!(R.contains(109.9, 69.9));
-        assert!(!R.contains(110.0, 30.0));
-        assert!(!R.contains(50.0, 70.0));
-        assert!(!R.contains(9.9, 30.0));
-    }
+    const HDMI: Rect = Rect { x: 0.0, y: 0.0, w: 1920.0, h: 1080.0 };
 
     #[test]
     fn clamp_inside_is_unchanged() {
-        assert_eq!(R.clamp_within(1920.0, 1080.0), R);
+        assert_eq!(R.clamp_within(HDMI), R);
     }
 
     #[test]
     fn clamp_partly_outside() {
-        let r = Rect { x: 1900.0, y: -5.0, ..R }.clamp_within(1920.0, 1080.0);
+        let r = Rect { x: 1900.0, y: -5.0, ..R }.clamp_within(HDMI);
         assert_eq!((r.x, r.y), (1820.0, 0.0));
     }
 
     #[test]
+    fn clamp_into_offset_area() {
+        let area = Rect { x: -1600.0, y: -1440.0, w: 5120.0, h: 1440.0 };
+        // Left of the area and hanging off its bottom edge at y = 0.
+        let r = Rect { x: -2000.0, y: 10.0, ..R }.clamp_within(area);
+        assert_eq!((r.x, r.y), (-1600.0, -50.0));
+    }
+
+    #[test]
     fn clamp_bigger_than_area_pins_top_left() {
-        let r = Rect { x: 50.0, y: 50.0, w: 300.0, h: 300.0 }.clamp_within(200.0, 200.0);
+        let r = Rect { x: 50.0, y: 50.0, w: 300.0, h: 300.0 }.clamp_within(Rect { x: 0.0, y: 0.0, w: 200.0, h: 200.0 });
         assert_eq!((r.x, r.y), (0.0, 0.0));
+    }
+
+    #[test]
+    fn area_at_picks_containing_then_nearest() {
+        // The user's layout: DP-3, DP-1 (short, to its right), HDMI-A-1 below.
+        let areas = [
+            Rect { x: -1600.0, y: -1440.0, w: 5120.0, h: 1440.0 },
+            Rect { x: 3520.0, y: -1440.0, w: 2560.0, h: 682.0 },
+            HDMI,
+        ];
+        assert_eq!(area_at(&areas, 100.0, 100.0), Some(2));
+        assert_eq!(area_at(&areas, 4000.0, -1000.0), Some(1));
+        // Below DP-1's short bottom edge and just right of DP-3: DP-3 (80 px away) beats DP-1 (158 px).
+        assert_eq!(area_at(&areas, 3600.0, -600.0), Some(0));
+        assert_eq!(area_at(&[], 0.0, 0.0), None);
     }
 }

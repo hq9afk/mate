@@ -1,6 +1,8 @@
 // Unlit glTF base colour: the KHR_materials_unlit fallback VRM exporters write for MToon.
 
 @group(0) @binding(0) var<uniform> view_proj: mat4x4<f32>;
+// `world × inverse bind` for every joint, in view space.
+@group(0) @binding(1) var<storage, read> joints: array<mat4x4<f32>>;
 
 struct Material {
     color: vec4<f32>,
@@ -19,9 +21,15 @@ struct VertexOut {
 }
 
 @vertex
-fn vs_main(@location(0) position: vec3<f32>, @location(1) uv: vec2<f32>) -> VertexOut {
+fn vs_main(
+    @location(0) position: vec3<f32>,
+    @location(1) uv: vec2<f32>,
+    @location(2) joint: vec4<u32>,
+    @location(3) weight: vec4<f32>,
+) -> VertexOut {
+    let skin = joints[joint.x] * weight.x + joints[joint.y] * weight.y + joints[joint.z] * weight.z + joints[joint.w] * weight.w;
     var out: VertexOut;
-    out.clip = view_proj * vec4<f32>(position, 1.0);
+    out.clip = view_proj * skin * vec4<f32>(position, 1.0);
     out.uv = uv;
     return out;
 }

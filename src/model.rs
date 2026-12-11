@@ -1,11 +1,14 @@
-use std::path::Path;
+use std::{collections::HashMap, path::Path};
 
-use glam::{Mat4, Vec3};
+use glam::{Mat4, Quat, Vec3};
 
 #[derive(Debug, Clone, Copy)]
 pub struct Vertex {
     pub position: [f32; 3],
     pub uv: [f32; 2],
+    /// Indices into `Model::joints`.
+    pub joints: [u16; 4],
+    pub weights: [f32; 4],
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -36,12 +39,34 @@ pub struct Image {
     pub pixels: Vec<u8>,
 }
 
-/// CPU-side model in its bind pose, turned to face `+Z` (towards the camera).
+#[derive(Debug, Clone)]
+pub struct Node {
+    pub parent: Option<usize>,
+    pub translation: Vec3,
+    pub rotation: Quat,
+    pub scale: Vec3,
+}
+
+/// A joint of the global joint list: the node it follows and its inverse bind matrix.
+#[derive(Debug, Clone, Copy)]
+pub struct Joint {
+    pub node: usize,
+    pub inverse_bind: Mat4,
+}
+
+/// CPU-side model in the file's own space and bind pose.
 pub struct Model {
     pub primitives: Vec<Primitive>,
     pub images: Vec<Image>,
-    pub min: Vec3,
-    pub max: Vec3,
+    pub nodes: Vec<Node>,
+    /// Every skin's joints concatenated; vertex joint indices point here.
+    pub joints: Vec<Joint>,
+    /// Humanoid bone name (`hips`, `leftUpperArm`, ...) to node index.
+    pub humanoid: HashMap<String, usize>,
+    /// First node of every spring-bone chain (hair, skirt, accessories).
+    pub spring_roots: Vec<usize>,
+    /// VRM 0.x models face `-Z`; VRM 1.0 models face `+Z`.
+    pub vrm0: bool,
 }
 
 impl Model {
@@ -51,35 +76,64 @@ impl Model {
     }
 
     fn from_gltf(doc: gltf::Document, buffers: Vec<gltf::buffer::Data>, images: Vec<gltf::image::Data>) -> Result<Model, String> {
-        let used: Vec<&str> = doc.extensions_used().collect();
-        let vrm0 = used.contains(&"VRM");
-        if !vrm0 && !used.contains(&"VRMC_vrm") {
+        let vrm0 = doc.extension_value("VRM");
+        let vrm1 = doc.extension_value("VRMC_vrm");
+        if vrm0.is_none() && vrm1.is_none() {
             return Err("not a VRM file (no VRM or VRMC_vrm extension)".into());
         }
-        // VRM 0.x faces -Z, VRM 1.0 faces +Z.
-        let facing = if vrm0 { Mat4::from_rotation_y(std::f32::consts::PI) } else { Mat4::IDENTITY };
+        let (humanoid, spring_roots) = match vrm0 {
+            Some(v) => vrm0_bones(v),
+            None => vrm1_bones(vrm1.unwrap(), doc.extension_value("VRMC_springBone")),
+        };
+        if !humanoid.contains_key("hips") || !humanoid.contains_key("head") {
+            return Err("VRM humanoid has no hips or head bone".into());
+        }
 
-        let scene = doc.default_scene().or_else(|| doc.scenes().next()).ok_or("file has no scene")?;
+        let mut nodes: Vec<Node> = doc
+            .nodes()
+            .map(|n| {
+                let (t, r, s) = n.transform().decomposed();
+                Node { parent: None, translation: t.into(), rotation: Quat::from_array(r), scale: s.into() }
+            })
+            .collect();
+        for n in doc.nodes() {
+            for c in n.children() {
+                nodes[c.index()].parent = Some(n.index());
+            }
+        }
+
+        let mut joints = Vec::new();
+        let mut skin_start = Vec::new();
+        for skin in doc.skins() {
+            skin_start.push(joints.len());
+            let reader = skin.reader(|b| Some(&buffers[b.index()]));
+            let mut ibms = reader.read_inverse_bind_matrices().map(|m| m.map(|m| Mat4::from_cols_array_2d(&m)));
+            for j in skin.joints() {
+                let inverse_bind = ibms.as_mut().and_then(|i| i.next()).unwrap_or(Mat4::IDENTITY);
+                joints.push(Joint { node: j.index(), inverse_bind });
+            }
+        }
+
         let mut primitives = Vec::new();
-        let mut stack: Vec<(gltf::Node, Mat4)> = scene.nodes().map(|n| (n, facing)).collect();
-        while let Some((node, parent)) = stack.pop() {
-            let world = parent * Mat4::from_cols_array_2d(&node.transform().matrix());
-            stack.extend(node.children().map(|c| (c, world)));
+        for node in doc.nodes() {
             let Some(mesh) = node.mesh() else { continue };
-            // The glTF spec ignores a skinned mesh's node transform; its vertices are already in model space.
-            let transform = if node.skin().is_some() { facing } else { world };
+            // A mesh without a skin follows its own node rigidly: give it a one-joint skin.
+            let offset = match node.skin() {
+                Some(s) => skin_start[s.index()],
+                None => {
+                    joints.push(Joint { node: node.index(), inverse_bind: Mat4::IDENTITY });
+                    joints.len() - 1
+                }
+            };
             for prim in mesh.primitives() {
-                primitives.push(load_primitive(&prim, &buffers, transform)?);
+                primitives.push(load_primitive(&prim, &buffers, offset, node.skin().is_some())?);
             }
         }
         if primitives.is_empty() {
             return Err("model has no meshes".into());
         }
-
-        let (mut min, mut max) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
-        for v in primitives.iter().flat_map(|p| &p.vertices) {
-            min = min.min(v.position.into());
-            max = max.max(v.position.into());
+        if joints.len() > u16::MAX as usize {
+            return Err(format!("{} joints, more than the 65535 supported", joints.len()));
         }
 
         let images = images.into_iter().map(to_rgba8).collect::<Result<_, _>>()?;
@@ -89,31 +143,63 @@ impl Model {
             p.material.image = p.material.image.map(|t| texture_image[t]);
         }
 
-        Ok(Model { primitives, images, min, max })
-    }
-
-    /// Every vertex as `(x, y)` in `0..1` of the front view, with `y` growing downwards like screen space.
-    pub fn front_points(&self) -> impl Iterator<Item = (f64, f64)> + '_ {
-        let size = self.max - self.min;
-        self.primitives.iter().flat_map(|p| &p.vertices).map(move |v| {
-            let x = (v.position[0] - self.min.x) / size.x;
-            let y = (self.max.y - v.position[1]) / size.y;
-            (x as f64, y as f64)
-        })
+        Ok(Model { primitives, images, nodes, joints, humanoid, spring_roots, vrm0: vrm0.is_some() })
     }
 }
 
-fn load_primitive(prim: &gltf::Primitive, buffers: &[gltf::buffer::Data], transform: Mat4) -> Result<Primitive, String> {
-    let reader = prim.reader(|b| Some(&buffers[b.index()]));
-    let positions = reader.read_positions().ok_or("primitive without positions")?;
-    let uvs: Vec<[f32; 2]> = reader.read_tex_coords(0).map(|t| t.into_f32().collect()).unwrap_or_default();
-    let vertices: Vec<Vertex> = positions
-        .enumerate()
-        .map(|(i, p)| Vertex {
-            position: transform.transform_point3(p.into()).into(),
-            uv: uvs.get(i).copied().unwrap_or([0.0, 0.0]),
-        })
+type Bones = (HashMap<String, usize>, Vec<usize>);
+
+fn vrm0_bones(vrm: &serde_json::Value) -> Bones {
+    let humanoid = vrm["humanoid"]["humanBones"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|b| Some((b["bone"].as_str()?.to_string(), b["node"].as_u64()? as usize)))
         .collect();
+    let springs = vrm["secondaryAnimation"]["boneGroups"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|g| g["bones"].as_array().into_iter().flatten())
+        .filter_map(|n| Some(n.as_u64()? as usize))
+        .collect();
+    (humanoid, springs)
+}
+
+fn vrm1_bones(vrm: &serde_json::Value, spring: Option<&serde_json::Value>) -> Bones {
+    let humanoid = vrm["humanoid"]["humanBones"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter_map(|(name, b)| Some((name.clone(), b["node"].as_u64()? as usize)))
+        .collect();
+    let springs = spring
+        .and_then(|s| s["springs"].as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|s| Some(s["joints"][0]["node"].as_u64()? as usize))
+        .collect();
+    (humanoid, springs)
+}
+
+fn load_primitive(prim: &gltf::Primitive, buffers: &[gltf::buffer::Data], joint_offset: usize, skinned: bool) -> Result<Primitive, String> {
+    let reader = prim.reader(|b| Some(&buffers[b.index()]));
+    let positions: Vec<[f32; 3]> = reader.read_positions().ok_or("primitive without positions")?.collect();
+    let uvs: Vec<[f32; 2]> = reader.read_tex_coords(0).map(|t| t.into_f32().collect()).unwrap_or_default();
+    let (joints, weights): (Vec<[u16; 4]>, Vec<[f32; 4]>) = match (skinned, reader.read_joints(0), reader.read_weights(0)) {
+        (true, Some(j), Some(w)) => (j.into_u16().collect(), w.into_f32().collect()),
+        _ => (vec![[0; 4]; positions.len()], vec![[1.0, 0.0, 0.0, 0.0]; positions.len()]),
+    };
+    let vertices = positions
+        .iter()
+        .enumerate()
+        .map(|(i, &position)| Vertex {
+            position,
+            uv: uvs.get(i).copied().unwrap_or([0.0, 0.0]),
+            joints: joints[i].map(|j| j + joint_offset as u16),
+            weights: weights[i],
+        })
+        .collect::<Vec<_>>();
     let indices = match reader.read_indices() {
         Some(i) => i.into_u32().collect(),
         None => (0..vertices.len() as u32).collect(),
@@ -147,21 +233,29 @@ fn to_rgba8(img: gltf::image::Data) -> Result<Image, String> {
 }
 
 #[cfg(test)]
+pub fn keqing() -> Model {
+    Model::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("asset/keqing.vrm")).unwrap()
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn loads_keqing() {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("asset/keqing.vrm");
-        let m = Model::load(&path).unwrap();
+        let m = keqing();
         assert_eq!(m.primitives.len(), 20);
         assert_eq!(m.images.len(), 5);
         let masks = m.primitives.iter().filter(|p| matches!(p.material.alpha, AlphaMode::Mask(_))).count();
         assert_eq!(masks, 1);
-        assert!((m.max.y - m.min.y - 1.613).abs() < 0.01, "height {}", m.max.y - m.min.y);
-        // Turned to face +Z: the front of the body (the old -Z side, 0.248 deep) is now the far +Z side.
-        assert!((m.max.z - 0.248).abs() < 0.01, "max z {}", m.max.z);
         assert!(m.images.iter().all(|i| i.pixels.len() == (i.width * i.height * 4) as usize));
+        assert!(m.vrm0);
+        assert_eq!(m.humanoid.len(), 54);
+        assert_eq!(m.humanoid["leftEye"], 22);
+        assert_eq!(m.spring_roots.len(), 12 + 8 + 2);
+        assert_eq!(m.joints.len(), 279 + 276 * 3);
+        let max = m.primitives.iter().flat_map(|p| &p.vertices).flat_map(|v| v.joints).max().unwrap();
+        assert!((max as usize) < m.joints.len());
     }
 
     #[test]

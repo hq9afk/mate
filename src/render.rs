@@ -1,16 +1,15 @@
 use std::ptr::NonNull;
 
-use glam::Mat4;
+use glam::{Mat4, Vec3};
 use raw_window_handle::{RawDisplayHandle, RawWindowHandle, WaylandDisplayHandle, WaylandWindowHandle};
 use wgpu::util::DeviceExt;
 
-use crate::{
-    geometry::Rect,
-    model::{AlphaMode, Image, Model},
-};
+use crate::model::{AlphaMode, Image, Model};
 
 const SAMPLES: u32 = 4;
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+/// `position`, `uv`, `joints` (4 × `u16`) and `weights`.
+const VERTEX_STRIDE: u64 = 12 + 8 + 8 + 16;
 
 struct GpuPrimitive {
     vertices: wgpu::Buffer,
@@ -20,30 +19,47 @@ struct GpuPrimitive {
     blend: bool,
 }
 
-pub struct Renderer {
+/// Raw Wayland pointers for a surface to draw on.
+///
+/// # Safety
+/// Both must be live `wl_display` / `wl_surface` pointers that outlive the `Target` made from them.
+#[derive(Clone, Copy)]
+pub struct WaylandHandles {
+    pub display: NonNull<std::ffi::c_void>,
+    pub surface: NonNull<std::ffi::c_void>,
+}
+
+/// One Wayland surface's swapchain and attachments.
+pub struct Target {
     surface: wgpu::Surface<'static>,
-    device: wgpu::Device,
-    queue: wgpu::Queue,
     config: wgpu::SurfaceConfiguration,
-    opaque_pipeline: wgpu::RenderPipeline,
-    blend_pipeline: wgpu::RenderPipeline,
-    camera_bind_group: wgpu::BindGroup,
-    /// Drawn in order: opaque, mask, then blend.
-    primitives: Vec<GpuPrimitive>,
     msaa_view: wgpu::TextureView,
     depth_view: wgpu::TextureView,
 }
 
+/// GPU state shared by every surface: device, pipelines and the model.
+pub struct Renderer {
+    instance: wgpu::Instance,
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    format: wgpu::TextureFormat,
+    alpha_mode: wgpu::CompositeAlphaMode,
+    opaque_pipeline: wgpu::RenderPipeline,
+    blend_pipeline: wgpu::RenderPipeline,
+    joints: wgpu::Buffer,
+    camera_bind_group: wgpu::BindGroup,
+    /// Drawn in order: opaque, mask, then blend.
+    primitives: Vec<GpuPrimitive>,
+}
+
 impl Renderer {
+    /// Sets up the GPU for `first` and uploads `model`, framed so the view-space box `min..max` fills a target.
+    ///
     /// # Safety
-    /// `display` and `surface` must be live `wl_display` / `wl_surface` pointers that outlive the renderer.
-    pub unsafe fn new(display: NonNull<std::ffi::c_void>, surface: NonNull<std::ffi::c_void>, model: &Model) -> Self {
+    /// See [`WaylandHandles`].
+    pub unsafe fn new(first: WaylandHandles, model: &Model, min: Vec3, max: Vec3) -> (Renderer, Target) {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
-        let target = wgpu::SurfaceTargetUnsafe::RawHandle {
-            raw_display_handle: Some(RawDisplayHandle::Wayland(WaylandDisplayHandle::new(display))),
-            raw_window_handle: RawWindowHandle::Wayland(WaylandWindowHandle::new(surface)),
-        };
-        let surface = unsafe { instance.create_surface_unsafe(target) }.expect("create wgpu surface");
+        let surface = unsafe { create_surface(&instance, first) };
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             compatible_surface: Some(&surface),
             ..Default::default()
@@ -61,26 +77,18 @@ impl Renderer {
         };
         // Textures are sampled as sRGB, so the target must encode back to sRGB or colours come out dark.
         let format = caps.formats.iter().copied().find(|f| f.remove_srgb_suffix() != *f).unwrap_or(caps.formats[0]);
-        let config = wgpu::SurfaceConfiguration {
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-            format,
-            width: 1,
-            height: 1,
-            present_mode: wgpu::PresentMode::Fifo,
-            desired_maximum_frame_latency: 2,
-            alpha_mode,
-            view_formats: vec![],
-            color_space: wgpu::SurfaceColorSpace::Auto,
-        };
 
         let camera_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("camera"),
-            entries: &[layout_entry(0, wgpu::ShaderStages::VERTEX, uniform_binding())],
+            entries: &[
+                layout_entry(0, wgpu::ShaderStages::VERTEX, buffer_binding(wgpu::BufferBindingType::Uniform)),
+                layout_entry(1, wgpu::ShaderStages::VERTEX, buffer_binding(wgpu::BufferBindingType::Storage { read_only: true })),
+            ],
         });
         let material_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("material"),
             entries: &[
-                layout_entry(0, wgpu::ShaderStages::FRAGMENT, uniform_binding()),
+                layout_entry(0, wgpu::ShaderStages::FRAGMENT, buffer_binding(wgpu::BufferBindingType::Uniform)),
                 layout_entry(
                     1,
                     wgpu::ShaderStages::FRAGMENT,
@@ -108,9 +116,9 @@ impl Renderer {
                     entry_point: Some("vs_main"),
                     compilation_options: Default::default(),
                     buffers: &[Some(wgpu::VertexBufferLayout {
-                        array_stride: 20,
+                        array_stride: VERTEX_STRIDE,
                         step_mode: wgpu::VertexStepMode::Vertex,
-                        attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2],
+                        attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2, 2 => Uint16x4, 3 => Float32x4],
                     })],
                 },
                 // No culling: MToon materials often draw both faces even when glTF says single-sided.
@@ -140,19 +148,27 @@ impl Renderer {
         let opaque_pipeline = pipeline(false);
         let blend_pipeline = pipeline(true);
 
-        // The viewport places the model on screen, so the projection only has to fit its bounds.
         // Near and far are negated because the camera looks down -Z: the front (+Z) gets depth 0.
-        let (min, max) = (model.min, model.max);
-        let view_proj: Mat4 = glam::camera::rh::proj::directx::orthographic(min.x, max.x, min.y, max.y, -max.z - 0.1, -min.z + 0.1);
+        let view_proj: Mat4 =
+            glam::camera::rh::proj::directx::orthographic(min.x, max.x, min.y, max.y, -max.z - 0.1, -min.z + 0.1);
         let camera = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("camera"),
             contents: &f32_bytes(&view_proj.to_cols_array()),
             usage: wgpu::BufferUsages::UNIFORM,
         });
+        let joints = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("joints"),
+            size: (model.joints.len() * 64) as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         let camera_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("camera"),
             layout: &camera_layout,
-            entries: &[wgpu::BindGroupEntry { binding: 0, resource: camera.as_entire_binding() }],
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: camera.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: joints.as_entire_binding() },
+            ],
         });
 
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
@@ -202,8 +218,17 @@ impl Renderer {
                         wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&sampler) },
                     ],
                 });
-                let vertex_bytes: Vec<u8> =
-                    p.vertices.iter().flat_map(|v| f32_bytes(&v.position).into_iter().chain(f32_bytes(&v.uv))).collect();
+                let vertex_bytes: Vec<u8> = p
+                    .vertices
+                    .iter()
+                    .flat_map(|v| {
+                        let mut b = f32_bytes(&v.position);
+                        b.extend(f32_bytes(&v.uv));
+                        b.extend(v.joints.iter().flat_map(|j| j.to_ne_bytes()));
+                        b.extend(f32_bytes(&v.weights));
+                        b
+                    })
+                    .collect();
                 let index_bytes: Vec<u8> = p.indices.iter().flat_map(|i| i.to_ne_bytes()).collect();
                 GpuPrimitive {
                     vertices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -223,69 +248,92 @@ impl Renderer {
             })
             .collect();
 
-        let (msaa_view, depth_view) = attachments(&device, &config);
-        Renderer {
-            surface,
+        let renderer = Renderer {
+            instance,
             device,
             queue,
-            config,
+            format,
+            alpha_mode,
             opaque_pipeline,
             blend_pipeline,
+            joints,
             camera_bind_group,
             primitives,
-            msaa_view,
-            depth_view,
-        }
+        };
+        let target = renderer.wrap(surface);
+        (renderer, target)
+    }
+
+    /// # Safety
+    /// See [`WaylandHandles`].
+    pub unsafe fn create_target(&self, handles: WaylandHandles) -> Target {
+        self.wrap(unsafe { create_surface(&self.instance, handles) })
+    }
+
+    fn wrap(&self, surface: wgpu::Surface<'static>) -> Target {
+        let config = wgpu::SurfaceConfiguration {
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            format: self.format,
+            width: 1,
+            height: 1,
+            present_mode: wgpu::PresentMode::Fifo,
+            desired_maximum_frame_latency: 2,
+            alpha_mode: self.alpha_mode,
+            view_formats: vec![],
+            color_space: wgpu::SurfaceColorSpace::Auto,
+        };
+        let (msaa_view, depth_view) = attachments(&self.device, &config);
+        Target { surface, config, msaa_view, depth_view }
     }
 
     /// `width` and `height` are in buffer (physical) pixels.
-    pub fn resize(&mut self, width: u32, height: u32) {
-        self.config.width = width.max(1);
-        self.config.height = height.max(1);
-        self.surface.configure(&self.device, &self.config);
-        (self.msaa_view, self.depth_view) = attachments(&self.device, &self.config);
+    pub fn resize(&self, target: &mut Target, width: u32, height: u32) {
+        target.config.width = width.max(1);
+        target.config.height = height.max(1);
+        target.surface.configure(&self.device, &target.config);
+        (target.msaa_view, target.depth_view) = attachments(&self.device, &target.config);
     }
 
-    /// Clears to transparent and draws the model filling `character`, given in logical pixels.
-    pub fn draw(&mut self, character: Rect, scale: f64) {
-        let frame = match self.surface.get_current_texture() {
-            wgpu::CurrentSurfaceTexture::Success(f) | wgpu::CurrentSurfaceTexture::Suboptimal(f) => f,
+    pub fn update_joints(&self, joints: &[Mat4]) {
+        let bytes: Vec<u8> = joints.iter().flat_map(|m| f32_bytes(&m.to_cols_array())).collect();
+        self.queue.write_buffer(&self.joints, 0, &bytes);
+    }
+
+    fn frame(&self, target: &Target) -> Option<wgpu::SurfaceTexture> {
+        match target.surface.get_current_texture() {
+            wgpu::CurrentSurfaceTexture::Success(f) | wgpu::CurrentSurfaceTexture::Suboptimal(f) => Some(f),
             wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
-                self.surface.configure(&self.device, &self.config);
-                return;
+                target.surface.configure(&self.device, &target.config);
+                None
             }
             other => {
                 log::debug!("skipping frame: {other:?}");
-                return;
+                None
             }
-        };
+        }
+    }
 
-        // wgpu rejects viewports that leave the target, so clip to it.
-        let (tw, th) = (self.config.width as f32, self.config.height as f32);
-        let x = ((character.x * scale) as f32).clamp(0.0, tw - 1.0);
-        let y = ((character.y * scale) as f32).clamp(0.0, th - 1.0);
-        let w = ((character.w * scale) as f32).min(tw - x).max(1.0);
-        let h = ((character.h * scale) as f32).min(th - y).max(1.0);
-
+    /// Clears to transparent and draws the model filling the target.
+    pub fn draw(&self, target: &Target) {
+        let Some(frame) = self.frame(target) else { return };
         let view = frame.texture.create_view(&Default::default());
         let mut encoder = self.device.create_command_encoder(&Default::default());
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("model"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &self.msaa_view,
+                    view: &target.msaa_view,
                     depth_slice: None,
                     resolve_target: Some(&view),
                     ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Discard },
                 })],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &self.depth_view,
+                    view: &target.depth_view,
                     depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Discard }),
                     stencil_ops: None,
                 }),
                 ..Default::default()
             });
-            pass.set_viewport(x, y, w, h, 0.0, 1.0);
             pass.set_bind_group(0, &self.camera_bind_group, &[]);
             let mut blending = None;
             for p in &self.primitives {
@@ -302,10 +350,37 @@ impl Renderer {
         self.queue.submit([encoder.finish()]);
         self.queue.present(frame);
     }
+
+    /// Presents a fully transparent frame.
+    pub fn clear(&self, target: &Target) {
+        let Some(frame) = self.frame(target) else { return };
+        let view = frame.texture.create_view(&Default::default());
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("clear"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
+            })],
+            ..Default::default()
+        });
+        self.queue.submit([encoder.finish()]);
+        self.queue.present(frame);
+    }
 }
 
-fn uniform_binding() -> wgpu::BindingType {
-    wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None }
+unsafe fn create_surface(instance: &wgpu::Instance, handles: WaylandHandles) -> wgpu::Surface<'static> {
+    let target = wgpu::SurfaceTargetUnsafe::RawHandle {
+        raw_display_handle: Some(RawDisplayHandle::Wayland(WaylandDisplayHandle::new(handles.display))),
+        raw_window_handle: RawWindowHandle::Wayland(WaylandWindowHandle::new(handles.surface)),
+    };
+    unsafe { instance.create_surface_unsafe(target) }.expect("create wgpu surface")
+}
+
+fn buffer_binding(ty: wgpu::BufferBindingType) -> wgpu::BindingType {
+    wgpu::BindingType::Buffer { ty, has_dynamic_offset: false, min_binding_size: None }
 }
 
 fn layout_entry(binding: u32, visibility: wgpu::ShaderStages, ty: wgpu::BindingType) -> wgpu::BindGroupLayoutEntry {

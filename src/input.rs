@@ -1,16 +1,13 @@
-use smithay_client_toolkit::{
-    seat::{
-        Capability, SeatHandler, SeatState,
-        pointer::{PointerEvent, PointerEventKind, PointerHandler},
-    },
-    shell::WaylandSurface,
+use smithay_client_toolkit::seat::{
+    Capability, SeatHandler, SeatState,
+    pointer::{PointerEvent, PointerEventKind, PointerHandler},
 };
 use wayland_client::{
     Connection, QueueHandle,
     protocol::{wl_pointer, wl_seat},
 };
 
-use crate::{app::App, geometry::Rect};
+use crate::{app::App, hyprland};
 
 /// `BTN_LEFT` from `linux/input-event-codes.h`.
 const BTN_LEFT: u32 = 0x110;
@@ -45,25 +42,38 @@ impl SeatHandler for App {
 impl PointerHandler for App {
     fn pointer_frame(&mut self, _: &Connection, qh: &QueueHandle<Self>, _: &wl_pointer::WlPointer, events: &[PointerEvent]) {
         for event in events {
-            if &event.surface != self.layer.wl_surface() {
-                continue;
-            }
-            let (px, py) = event.position;
+            let Some(current) = self.which(&event.surface) else { continue };
+            let surface_origin = if current { &self.pet } else { &self.grab }.as_ref().map_or((0.0, 0.0), |p| p.origin);
+            let (lx, ly) = event.position;
+            // The surface moves under the pointer, so drags use global positions: Hyprland's when it can tell,
+            // else the event's surface-local position plus that surface's origin.
+            let global = || {
+                hyprland::cursor_pos()
+                    .map(|(x, y)| (x as f64, y as f64))
+                    .unwrap_or((surface_origin.0 + lx, surface_origin.1 + ly))
+            };
             match event.kind {
-                PointerEventKind::Press { button: BTN_LEFT, .. } if self.character.contains(px, py) => {
-                    self.drag = Some((px - self.character.x, py - self.character.y));
-                    self.update_input_region();
+                PointerEventKind::Enter { .. } | PointerEventKind::Motion { .. } if current => {
+                    self.pointer_local = Some((lx, ly));
+                    if let Some((dx, dy)) = self.drag {
+                        let (gx, gy) = global();
+                        self.move_to(qh, (gx, gy), (gx - dx, gy - dy));
+                    }
                 }
                 PointerEventKind::Motion { .. } => {
                     if let Some((dx, dy)) = self.drag {
-                        self.character =
-                            Rect { x: px - dx, y: py - dy, ..self.character }.clamp_within(self.width as f64, self.height as f64);
-                        self.request_redraw(qh);
+                        let (gx, gy) = global();
+                        self.move_to(qh, (gx, gy), (gx - dx, gy - dy));
                     }
+                }
+                PointerEventKind::Leave { .. } if current => self.pointer_local = None,
+                PointerEventKind::Press { button: BTN_LEFT, .. } if current => {
+                    let (gx, gy) = global();
+                    self.drag = Some((gx - surface_origin.0, gy - surface_origin.1));
                 }
                 PointerEventKind::Release { button: BTN_LEFT, .. } if self.drag.is_some() => {
                     self.drag = None;
-                    self.update_input_region();
+                    self.grab = None;
                 }
                 _ => {}
             }

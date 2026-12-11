@@ -1,71 +1,132 @@
+use std::{
+    ffi::c_void,
+    ptr::NonNull,
+    time::{Duration, Instant},
+};
+
+use glam::Vec3;
 use smithay_client_toolkit::{
     compositor::{CompositorState, FrameCallbackData},
     output::OutputState,
     registry::{ProvidesRegistryState, RegistryState},
     registry_handlers,
     seat::SeatState,
-    shell::{WaylandSurface, wlr_layer::LayerSurface},
+    shell::{
+        WaylandSurface,
+        wlr_layer::{LayerShell, LayerSurface},
+    },
 };
-use wayland_client::{QueueHandle, protocol::wl_pointer::WlPointer};
+use wayland_client::{
+    QueueHandle,
+    protocol::{wl_output::WlOutput, wl_pointer::WlPointer},
+};
 
 use crate::{
+    animation::Animator,
     geometry::{Rect, Silhouette},
-    render::Renderer,
+    hyprland,
+    render::{Renderer, Target},
+    skeleton::Skeleton,
 };
+
+/// How far in front of her head, in metres, the cursor is imagined. Smaller makes her turn more readily.
+const LOOK_DISTANCE: f32 = 0.6;
+/// Minimum time between idle frames: 30 frames per second.
+const IDLE_FRAME: Duration = Duration::from_millis(33);
+
+/// A character-sized layer surface on one output.
+pub struct PetSurface {
+    // `target` holds a `wgpu` surface built on `surface`'s `wl_surface`, so it must drop first.
+    pub target: Target,
+    pub surface: LayerSurface,
+    pub output: WlOutput,
+    /// The output's logical rectangle in global coordinates.
+    pub area: Rect,
+    /// Global logical position of the surface's top-left corner.
+    pub origin: (f64, f64),
+    pub scale: i32,
+    pub configured: bool,
+    pub frame_pending: bool,
+    /// Whether a buffer was ever presented. Until then the compositor sends no frame callbacks, so the first
+    /// frame must always be drawn.
+    pub drawn: bool,
+}
 
 pub struct App {
     pub registry_state: RegistryState,
     pub seat_state: SeatState,
     pub output_state: OutputState,
     pub compositor: CompositorState,
+    pub layer_shell: LayerShell,
+    pub display: NonNull<c_void>,
     pub pointer: Option<WlPointer>,
 
-    // `renderer` holds a `wgpu` surface built on `layer`'s `wl_surface`, so it must drop first:
-    // struct fields drop in declaration order.
+    /// `None` only until the outputs are known at startup.
+    pub pet: Option<PetSurface>,
+    /// The surface that holds the pointer grab after a drag crossed to another output; dropped on release.
+    pub grab: Option<PetSurface>,
     pub renderer: Renderer,
-    pub layer: LayerSurface,
 
-    /// Surface size in logical pixels; zero until the first `configure`.
-    pub width: u32,
-    pub height: u32,
-    pub scale: i32,
-
-    pub character: Rect,
+    /// Character size in logical pixels.
+    pub size: (f64, f64),
     pub silhouette: Silhouette,
-    /// Model width divided by height, for sizing `character`.
-    pub aspect: f64,
-    /// Pointer offset from the square's top-left corner while dragging.
-    pub drag: Option<(f64, f64)>,
+    /// View-space box the renderer maps onto the surface.
+    pub frame_min: Vec3,
+    pub frame_max: Vec3,
+    pub skeleton: Skeleton,
+    pub animator: Animator,
 
-    /// A frame callback is outstanding; draw on its arrival instead of now.
-    pub frame_pending: bool,
-    pub dirty: bool,
+    /// Pointer offset from the surface origin while dragging.
+    pub drag: Option<(f64, f64)>,
+    /// Last pointer position over the surface, the look target when Hyprland can't say where the cursor is.
+    pub pointer_local: Option<(f64, f64)>,
+
+    pub start: Instant,
+    pub last_draw: Instant,
+    pub last_update: Instant,
     pub exit: bool,
 }
 
 impl App {
-    pub fn configured(&self) -> bool {
-        self.width > 0 && self.height > 0
+    /// Surface-local logical pixels to the view-space point she looks at.
+    fn look_point(&self, (lx, ly): (f64, f64)) -> Vec3 {
+        let (min, max) = (self.frame_min, self.frame_max);
+        let x = min.x + (lx / self.size.0) as f32 * (max.x - min.x);
+        let y = max.y - (ly / self.size.1) as f32 * (max.y - min.y);
+        Vec3::new(x, y, self.animator.head_position().z + LOOK_DISTANCE)
     }
 
-    /// Marks the frame dirty and draws now unless the compositor hasn't asked for the next frame yet.
-    pub fn request_redraw(&mut self, qh: &QueueHandle<Self>) {
-        self.dirty = true;
-        if !self.frame_pending {
-            self.redraw(qh);
-        }
-    }
-
-    pub fn redraw(&mut self, qh: &QueueHandle<Self>) {
-        if !self.dirty || !self.configured() {
+    /// Called from the current surface's frame callback and after its first configure.
+    pub fn tick(&mut self, qh: &QueueHandle<Self>) {
+        let Some(pet) = &self.pet else { return };
+        if !pet.configured || pet.frame_pending {
             return;
         }
-        self.dirty = false;
-        // The frame request is committed together with the buffer by `present` inside `draw`.
-        let surface = self.layer.wl_surface();
+        let origin = pet.origin;
+        let local = hyprland::cursor_pos().map(|(x, y)| (x as f64 - origin.0, y as f64 - origin.1)).or(self.pointer_local);
+        let target = local.map(|l| self.look_point(l));
+        self.animator.look_at(target);
+
+        let now = Instant::now();
+        let full_rate = self.drag.is_some() || !self.animator.settled();
+        let pet = self.pet.as_mut().unwrap();
+        let surface = pet.surface.wl_surface();
         surface.frame(qh, FrameCallbackData(surface.clone()));
-        self.frame_pending = true;
-        self.renderer.draw(self.character, self.scale.max(1) as f64);
+        pet.frame_pending = true;
+        if pet.drawn && !full_rate && now - self.last_draw < IDLE_FRAME {
+            // Nothing worth a frame yet; just ask to be woken at the next one.
+            pet.surface.commit();
+            return;
+        }
+
+        self.animator.update((now - self.last_update).as_secs_f32().min(0.1));
+        self.last_update = now;
+        self.last_draw = now;
+        let pose = self.animator.pose(&self.skeleton, (now - self.start).as_secs_f32());
+        self.renderer.update_joints(&self.skeleton.joint_matrices(&pose));
+        // The frame request is committed together with the buffer by `present`.
+        self.renderer.draw(&pet.target);
+        pet.drawn = true;
     }
 }
 

@@ -1,3 +1,5 @@
+use std::{ffi::c_void, ptr::NonNull};
+
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState, Region},
     output::{OutputHandler, OutputState},
@@ -7,69 +9,167 @@ use smithay_client_toolkit::{
     },
 };
 use wayland_client::{
-    Connection, QueueHandle,
+    Connection, Proxy, QueueHandle,
     protocol::{wl_output, wl_surface},
 };
 
-use crate::{app::App, geometry::Rect};
+use crate::{
+    app::{App, PetSurface},
+    geometry::{Rect, area_at},
+    render::WaylandHandles,
+};
 
-/// Character height in logical pixels.
-const CHARACTER_HEIGHT: f64 = 500.0;
+/// Every output with its logical rectangle in global coordinates.
+pub fn output_areas(output_state: &OutputState) -> Vec<(wl_output::WlOutput, Rect)> {
+    output_state
+        .outputs()
+        .filter_map(|o| {
+            let info = output_state.info(&o)?;
+            let (x, y) = info.logical_position?;
+            let (w, h) = info.logical_size?;
+            Some((o, Rect { x: x as f64, y: y as f64, w: w as f64, h: h as f64 }))
+        })
+        .collect()
+}
 
-/// A full-output, input-transparent overlay that never takes keyboard focus.
-pub fn create_layer(compositor: &CompositorState, layer_shell: &LayerShell, qh: &QueueHandle<App>) -> LayerSurface {
+pub fn surface_ptr(surface: &wl_surface::WlSurface) -> NonNull<c_void> {
+    NonNull::new(surface.id().as_ptr() as *mut c_void).expect("null wl_surface")
+}
+
+/// A character-sized, input-transparent overlay on `output` that never takes keyboard focus.
+fn create_layer(
+    compositor: &CompositorState,
+    layer_shell: &LayerShell,
+    qh: &QueueHandle<App>,
+    output: &wl_output::WlOutput,
+    size: (f64, f64),
+    scale: i32,
+) -> LayerSurface {
     let surface = compositor.create_surface(qh);
-    let layer = layer_shell.create_layer_surface(qh, surface, Layer::Overlay, Some("mate"), None);
-    layer.set_anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
-    layer.set_size(0, 0);
+    surface.set_buffer_scale(scale);
+    let layer = layer_shell.create_layer_surface(qh, surface, Layer::Overlay, Some("mate"), Some(output));
+    layer.set_anchor(Anchor::TOP | Anchor::LEFT);
+    layer.set_size(size.0.round() as u32, size.1.round() as u32);
+    // Ignore panels' reserved space, so margins count from the output's edge.
     layer.set_exclusive_zone(-1);
     layer.set_keyboard_interactivity(KeyboardInteractivity::None);
-    // Initial commit without a buffer; the compositor answers with `configure`.
-    layer.commit();
     layer
 }
 
 impl App {
-    /// Input lands only on the character's outline, or on the whole surface while dragging so fast motion
-    /// can't escape it.
-    pub fn update_input_region(&self) {
-        let Ok(region) = Region::new(&self.compositor) else { return };
-        if self.drag.is_some() {
-            region.add(0, 0, self.width as i32, self.height as i32);
-        } else {
-            for r in self.silhouette.rects(self.character) {
-                // Round outwards so neighbouring bands overlap instead of leaving 1 px gaps.
-                let (x0, y0) = (r.x.floor() as i32, r.y.floor() as i32);
-                let (x1, y1) = ((r.x + r.w).ceil() as i32, (r.y + r.h).ceil() as i32);
-                region.add(x0, y0, (x1 - x0).max(1), y1 - y0);
-            }
-        }
-        self.layer.set_input_region(Some(region.wl_region()));
-        self.layer.commit();
+    /// Makes a pet surface on `output` with its top-left at global `origin`; it draws after its first configure.
+    pub fn new_pet(&self, qh: &QueueHandle<Self>, output: wl_output::WlOutput, area: Rect, origin: (f64, f64)) -> PetSurface {
+        let scale = self.output_state.info(&output).map_or(1, |i| i.scale_factor.max(1));
+        let surface = create_layer(&self.compositor, &self.layer_shell, qh, &output, self.size, scale);
+        let mut pet = PetSurface {
+            // SAFETY: `surface` lives in the same `PetSurface`, which drops `target` first, and the display lives
+            // for the whole program.
+            target: unsafe {
+                self.renderer.create_target(WaylandHandles { display: self.display, surface: surface_ptr(surface.wl_surface()) })
+            },
+            surface,
+            output,
+            area,
+            origin,
+            scale,
+            configured: false,
+            frame_pending: false,
+            drawn: false,
+        };
+        set_margin(&mut pet, origin);
+        // Initial commit without a buffer; the compositor answers with `configure`.
+        pet.surface.commit();
+        pet
     }
 
-    fn resize_buffers(&mut self) {
-        let s = self.scale.max(1) as u32;
-        self.renderer.resize(self.width * s, self.height * s);
+    /// Moves her so her top-left is at global `origin`, onto the output under `cursor`.
+    pub fn move_to(&mut self, qh: &QueueHandle<Self>, cursor: (f64, f64), origin: (f64, f64)) {
+        let outputs = output_areas(&self.output_state);
+        let areas: Vec<Rect> = outputs.iter().map(|(_, a)| *a).collect();
+        let Some(i) = area_at(&areas, cursor.0, cursor.1) else { return };
+        let (output, area) = outputs[i].clone();
+        let placed = Rect { x: origin.0, y: origin.1, w: self.size.0, h: self.size.1 }.clamp_within(area);
+        let Some(pet) = &mut self.pet else { return };
+        if pet.output == output {
+            set_margin(pet, (placed.x, placed.y));
+            pet.surface.commit();
+        } else {
+            self.switch_output(qh, output, area, (placed.x, placed.y));
+        }
+    }
+
+    /// Recreates her on another output. During a drag the old surface stays mapped, invisible and click-through,
+    /// because the pointer grab belongs to it until the button is released.
+    fn switch_output(&mut self, qh: &QueueHandle<Self>, output: wl_output::WlOutput, area: Rect, origin: (f64, f64)) {
+        let new = self.new_pet(qh, output, area, origin);
+        let Some(old) = self.pet.replace(new) else { return };
+        if self.drag.is_some() && self.grab.is_none() {
+            if let Ok(empty) = Region::new(&self.compositor) {
+                old.surface.set_input_region(Some(empty.wl_region()));
+            }
+            // Presenting commits the empty input region along with the transparent frame.
+            self.renderer.clear(&old.target);
+            self.grab = Some(old);
+        }
+    }
+
+    /// Input lands only on her outline.
+    pub fn update_input_region(&self, pet: &PetSurface) {
+        let Ok(region) = Region::new(&self.compositor) else { return };
+        for r in self.silhouette.rects(Rect { x: 0.0, y: 0.0, w: self.size.0, h: self.size.1 }) {
+            // Round outwards so neighbouring bands overlap instead of leaving 1 px gaps.
+            let (x0, y0) = (r.x.floor() as i32, r.y.floor() as i32);
+            let (x1, y1) = ((r.x + r.w).ceil() as i32, (r.y + r.h).ceil() as i32);
+            region.add(x0, y0, (x1 - x0).max(1), y1 - y0);
+        }
+        pet.surface.set_input_region(Some(region.wl_region()));
+    }
+
+    fn resize(&mut self, current: bool) {
+        let size = self.size;
+        let pet = if current { self.pet.as_mut() } else { self.grab.as_mut() };
+        let Some(pet) = pet else { return };
+        let s = pet.scale as f64;
+        self.renderer.resize(&mut pet.target, (size.0 * s).round() as u32, (size.1 * s).round() as u32);
+    }
+
+    /// Whether `surface` is the current pet (`Some(true)`), the grab holder (`Some(false)`), or neither.
+    pub fn which(&self, surface: &wl_surface::WlSurface) -> Option<bool> {
+        if self.pet.as_ref().is_some_and(|p| p.surface.wl_surface() == surface) {
+            Some(true)
+        } else if self.grab.as_ref().is_some_and(|p| p.surface.wl_surface() == surface) {
+            Some(false)
+        } else {
+            None
+        }
     }
 }
 
+fn set_margin(pet: &mut PetSurface, origin: (f64, f64)) {
+    pet.origin = (origin.0.round(), origin.1.round());
+    let (x, y) = ((pet.origin.0 - pet.area.x) as i32, (pet.origin.1 - pet.area.y) as i32);
+    pet.surface.set_margin(y, 0, 0, x);
+}
+
 impl CompositorHandler for App {
-    fn scale_factor_changed(&mut self, _: &Connection, qh: &QueueHandle<Self>, _: &wl_surface::WlSurface, factor: i32) {
-        if factor == self.scale {
+    fn scale_factor_changed(&mut self, _: &Connection, _: &QueueHandle<Self>, surface: &wl_surface::WlSurface, factor: i32) {
+        let Some(current) = self.which(surface) else { return };
+        let pet = if current { self.pet.as_mut() } else { self.grab.as_mut() }.unwrap();
+        if pet.scale == factor {
             return;
         }
-        self.scale = factor;
-        self.layer.wl_surface().set_buffer_scale(factor);
-        self.resize_buffers();
-        self.request_redraw(qh);
+        pet.scale = factor;
+        surface.set_buffer_scale(factor);
+        self.resize(current);
     }
 
     fn transform_changed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: wl_output::Transform) {}
 
-    fn frame(&mut self, _: &Connection, qh: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: u32) {
-        self.frame_pending = false;
-        self.redraw(qh);
+    fn frame(&mut self, _: &Connection, qh: &QueueHandle<Self>, surface: &wl_surface::WlSurface, _: u32) {
+        if self.which(surface) == Some(true) {
+            self.pet.as_mut().unwrap().frame_pending = false;
+            self.tick(qh);
+        }
     }
 
     fn surface_enter(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: &wl_output::WlOutput) {}
@@ -87,26 +187,26 @@ impl OutputHandler for App {
 }
 
 impl LayerShellHandler for App {
-    fn closed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &LayerSurface) {
-        self.exit = true;
+    fn closed(&mut self, _: &Connection, _: &QueueHandle<Self>, layer: &LayerSurface) {
+        match self.which(layer.wl_surface()) {
+            // The compositor took her surface away, e.g. its output was unplugged.
+            Some(true) => self.exit = true,
+            Some(false) => self.grab = None,
+            None => {}
+        }
     }
 
-    fn configure(&mut self, _: &Connection, qh: &QueueHandle<Self>, _: &LayerSurface, configure: LayerSurfaceConfigure, _: u32) {
-        let (w, h) = configure.new_size;
-        if w == 0 || h == 0 {
-            log::warn!("compositor sent a zero-size configure, ignoring");
+    fn configure(&mut self, _: &Connection, qh: &QueueHandle<Self>, layer: &LayerSurface, _: LayerSurfaceConfigure, _: u32) {
+        if self.which(layer.wl_surface()) != Some(true) {
             return;
         }
-        let first = !self.configured();
-        self.width = w;
-        self.height = h;
+        self.resize(true);
+        let pet = self.pet.as_mut().unwrap();
+        let first = !pet.configured;
+        pet.configured = true;
         if first {
-            let (cw, ch) = (CHARACTER_HEIGHT * self.aspect, CHARACTER_HEIGHT);
-            self.character = Rect { x: (w as f64 - cw) / 2.0, y: (h as f64 - ch) / 2.0, w: cw, h: ch };
+            self.update_input_region(self.pet.as_ref().unwrap());
+            self.tick(qh);
         }
-        self.character = self.character.clamp_within(w as f64, h as f64);
-        self.resize_buffers();
-        self.update_input_region();
-        self.request_redraw(qh);
     }
 }
