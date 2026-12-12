@@ -3,9 +3,10 @@ use std::f32::consts::TAU;
 use glam::{Quat, Vec2, Vec3};
 
 use crate::{
+    expression::morph_weights,
     model::Model,
     physics::Physics,
-    skeleton::{Pose, Skeleton, skin_vertices},
+    skeleton::{Pose, Skeleton, skin_vertex, skin_vertices},
 };
 
 const HEAD_YAW_LIMIT: f32 = 45.0;
@@ -103,9 +104,25 @@ pub fn extreme_poses(sk: &Skeleton, base: &Pose, physics: &Physics, leans: &[Vec
     poses
 }
 
-/// View-space vertices of every extreme pose together. With no `leans`, spring joints stay at rest.
+/// View-space vertices of every extreme pose together, and of every expression at full weight. With no `leans`,
+/// spring joints stay at rest.
 pub fn reachable_points(model: &Model, sk: &Skeleton, base: &Pose, physics: &Physics, leans: &[Vec3]) -> Vec<Vec3> {
-    extreme_poses(sk, base, physics, leans).iter().flat_map(|p| skin_vertices(model, &sk.joint_matrices(p))).collect()
+    let poses = extreme_poses(sk, base, physics, leans);
+    let mut points: Vec<Vec3> = poses.iter().flat_map(|p| skin_vertices(model, &sk.joint_matrices(p), None)).collect();
+    // Expressions move only vertices of the face, which spring joints don't move: check the extremes at rest,
+    // and only the vertices an expression moves.
+    let untilted: Vec<_> = poses.iter().step_by(leans.len() + 1).map(|p| sk.joint_matrices(p)).collect();
+    for e in &model.expressions {
+        let w = morph_weights(model.meshes.len(), [(e, 1.0)]);
+        for (mesh, list) in model.meshes.iter().zip(&w).filter(|(_, l)| !l.is_empty()) {
+            let moved: Vec<usize> =
+                (0..mesh.vertices.len()).filter(|&i| list.iter().any(|&(t, _)| mesh.targets[t][i] != Vec3::ZERO)).collect();
+            for joints in &untilted {
+                points.extend(moved.iter().map(|&i| skin_vertex(mesh, i, joints, list)));
+            }
+        }
+    }
+    points
 }
 
 /// Bounds of `points`, padded on every side.
@@ -211,8 +228,8 @@ mod tests {
         let (lo, hi) = padded_bounds(&reachable_points(&m, &sk, &base, &physics, &LEANS));
         physics.pre_roll(1.0, &sk.world(&base));
         let mut a = Animator::new(&sk, base);
-        let inside = |pose: &Pose, what: &str| {
-            for v in skin_vertices(&m, &sk.joint_matrices(pose)) {
+        let inside = |pose: &Pose, morphs: Option<&[Vec<(usize, f32)>]>, what: &str| {
+            for v in skin_vertices(&m, &sk.joint_matrices(pose), morphs) {
                 assert!(v.cmpge(lo).all() && v.cmple(hi).all(), "{what}: {v} outside {lo}..{hi}");
             }
         };
@@ -223,17 +240,22 @@ mod tests {
             // Spread sample times over a full 28 s breathing and sway cycle.
             let t0 = i as f32 * 4.1;
             // One second at 60 frames per second, dragged at 2 m/s for the first half, sampled every 10 frames.
+            let mut pose = Pose::default();
             for f in 0..60 {
                 let t = t0 + f as f32 / 60.0;
-                let mut pose = a.pose(&sk, t);
+                pose = a.pose(&sk, t);
                 if f < 30 {
                     physics.shift(drags[i % drags.len()] * (2.0 / 60.0));
                 }
                 physics.step(1.0 / 60.0, &sk.world(&pose));
                 physics.apply(&mut pose);
                 if f % 10 == 9 {
-                    inside(&pose, &format!("look ({yaw}, {pitch}) t {t}"));
+                    inside(&pose, None, &format!("look ({yaw}, {pitch}) t {t}"));
                 }
+            }
+            for e in &m.expressions {
+                let w = morph_weights(m.meshes.len(), [(e, 1.0)]);
+                inside(&pose, Some(&w), &format!("look ({yaw}, {pitch}) expression {}", e.name));
             }
         }
     }

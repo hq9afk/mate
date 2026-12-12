@@ -63,7 +63,7 @@ pub fn anchor_bone(sk: &Skeleton, root: usize) -> Option<usize> {
 /// shrunk so no spring joint starts inside one in the T-pose.
 pub fn build(model: &Model, sk: &Skeleton, base: &Pose) -> Vec<Collider> {
     let world = sk.world(base);
-    let points = skin_vertices(model, &sk.joint_matrices(base));
+    let points = skin_vertices(model, &sk.joint_matrices(base), None);
     let springs: HashSet<usize> = model.springs.iter().flat_map(|c| &c.joints).map(|j| j.node).collect();
     let bones: HashSet<usize> = sk.humanoid.values().copied().collect();
     // The humanoid bone that moves each vertex most, through twist and other helper bones; none for spring bones.

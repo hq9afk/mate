@@ -4,15 +4,24 @@ use glam::{Mat4, Vec3};
 use raw_window_handle::{RawDisplayHandle, RawWindowHandle, WaylandDisplayHandle, WaylandWindowHandle};
 use wgpu::util::DeviceExt;
 
-use crate::model::{AlphaMode, Image, Model};
+use crate::{
+    expression::MAX_ACTIVE,
+    model::{AlphaMode, Image, Model},
+};
 
 const SAMPLES: u32 = 4;
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// `position`, `uv`, `joints` (4 × `u16`) and `weights`.
 const VERTEX_STRIDE: u64 = 12 + 8 + 8 + 16;
+/// `vertex_count`, `active`, padding, then `MAX_ACTIVE` target indices and `MAX_ACTIVE` weights.
+const MORPH_UNIFORM: usize = 16 + 8 * MAX_ACTIVE;
 
 struct GpuMesh {
     vertices: wgpu::Buffer,
+    vertex_count: u32,
+    /// `None` for a mesh without morph targets.
+    morphs: Option<wgpu::Buffer>,
+    morph_bind_group: wgpu::BindGroup,
 }
 
 struct GpuPrimitive {
@@ -107,9 +116,16 @@ impl Renderer {
                 layout_entry(2, wgpu::ShaderStages::FRAGMENT, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)),
             ],
         });
+        let morph_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("morphs"),
+            entries: &[
+                layout_entry(0, wgpu::ShaderStages::VERTEX, buffer_binding(wgpu::BufferBindingType::Uniform)),
+                layout_entry(1, wgpu::ShaderStages::VERTEX, buffer_binding(wgpu::BufferBindingType::Storage { read_only: true })),
+            ],
+        });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("model"),
-            bind_group_layouts: &[Some(&camera_layout), Some(&material_layout)],
+            bind_group_layouts: &[Some(&camera_layout), Some(&material_layout), Some(&morph_layout)],
             immediate_size: 0,
         });
         let shader = device.create_shader_module(wgpu::include_wgsl!("shader.wgsl"));
@@ -205,12 +221,37 @@ impl Renderer {
                         b
                     })
                     .collect();
+                // Deltas at `target × vertex count + vertex`; a mesh without targets binds a placeholder.
+                let mut deltas: Vec<u8> = mesh.targets.iter().flatten().flat_map(|d| f32_bytes(&d.to_array())).collect();
+                deltas.resize(deltas.len().max(16), 0);
+                let vertex_count = mesh.vertices.len() as u32;
+                let uniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("morphs"),
+                    contents: &morph_uniform(vertex_count, &[]),
+                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                });
+                let deltas = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("morph deltas"),
+                    contents: &deltas,
+                    usage: wgpu::BufferUsages::STORAGE,
+                });
+                let morph_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("morphs"),
+                    layout: &morph_layout,
+                    entries: &[
+                        wgpu::BindGroupEntry { binding: 0, resource: uniform.as_entire_binding() },
+                        wgpu::BindGroupEntry { binding: 1, resource: deltas.as_entire_binding() },
+                    ],
+                });
                 GpuMesh {
                     vertices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                         label: Some("vertices"),
                         contents: &vertex_bytes,
                         usage: wgpu::BufferUsages::VERTEX,
                     }),
+                    vertex_count,
+                    morphs: (!mesh.targets.is_empty()).then_some(uniform),
+                    morph_bind_group,
                 }
             })
             .collect();
@@ -317,6 +358,15 @@ impl Renderer {
         self.queue.write_buffer(&self.joints, 0, &bytes);
     }
 
+    /// Per mesh, the active `(target, weight)` pairs, at most `MAX_ACTIVE` each.
+    pub fn update_morphs(&self, weights: &[Vec<(usize, f32)>]) {
+        for (mesh, w) in self.meshes.iter().zip(weights) {
+            if let Some(buffer) = &mesh.morphs {
+                self.queue.write_buffer(buffer, 0, &morph_uniform(mesh.vertex_count, w));
+            }
+        }
+    }
+
     fn frame(&self, target: &Target) -> Option<wgpu::SurfaceTexture> {
         match target.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(f) | wgpu::CurrentSurfaceTexture::Suboptimal(f) => Some(f),
@@ -361,6 +411,7 @@ impl Renderer {
                 }
                 let mesh = &self.meshes[p.mesh];
                 pass.set_bind_group(1, &p.bind_group, &[]);
+                pass.set_bind_group(2, &mesh.morph_bind_group, &[]);
                 pass.set_vertex_buffer(0, mesh.vertices.slice(..));
                 pass.set_index_buffer(p.indices.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(0..p.index_count, 0, 0..1);
@@ -408,6 +459,21 @@ fn layout_entry(binding: u32, visibility: wgpu::ShaderStages, ty: wgpu::BindingT
 
 fn f32_bytes(values: &[f32]) -> Vec<u8> {
     values.iter().flat_map(|f| f.to_ne_bytes()).collect()
+}
+
+/// The shader's `Morphs` uniform: vertex count, active count, then target indices and weights in `vec4`s.
+fn morph_uniform(vertex_count: u32, active: &[(usize, f32)]) -> Vec<u8> {
+    let active = &active[..active.len().min(MAX_ACTIVE)];
+    let mut targets = [0u32; MAX_ACTIVE];
+    let mut weights = [0f32; MAX_ACTIVE];
+    for (i, &(t, w)) in active.iter().enumerate() {
+        (targets[i], weights[i]) = (t as u32, w);
+    }
+    let mut b: Vec<u8> = [vertex_count, active.len() as u32, 0, 0].iter().flat_map(|u| u.to_ne_bytes()).collect();
+    b.extend(targets.iter().flat_map(|u| u.to_ne_bytes()));
+    b.extend(f32_bytes(&weights));
+    debug_assert_eq!(b.len(), MORPH_UNIFORM);
+    b
 }
 
 /// Multisampled colour target and depth buffer matching the surface size.

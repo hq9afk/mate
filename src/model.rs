@@ -32,10 +32,28 @@ pub struct Primitive {
     pub material: Material,
 }
 
-/// One vertex set, shared by its primitives.
+/// One vertex set, shared by its primitives, with its morph targets.
 pub struct Mesh {
     pub vertices: Vec<Vertex>,
+    /// Position delta of every vertex, per morph target.
+    pub targets: Vec<Vec<Vec3>>,
     pub primitives: Vec<Primitive>,
+}
+
+/// A morph target an expression drives, at `weight` (`0..=1`) when the expression is fully on.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Bind {
+    /// Index into `Model::meshes`.
+    pub mesh: usize,
+    pub target: usize,
+    pub weight: f32,
+}
+
+#[derive(Debug, Clone)]
+pub struct Expression {
+    /// VRM 0.x preset names (`blink`, `joy`, `a`, ...), or the group's own name for custom ones.
+    pub name: String,
+    pub binds: Vec<Bind>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -87,6 +105,7 @@ pub struct Model {
     pub humanoid: HashMap<String, usize>,
     /// Spring-bone chains (hair, skirt, accessories). A chain's root may hang from another chain's joint.
     pub springs: Vec<SpringChain>,
+    pub expressions: Vec<Expression>,
     /// VRM 0.x models face `-Z`; VRM 1.0 models face `+Z`.
     pub vrm0: bool,
 }
@@ -145,6 +164,8 @@ impl Model {
         }
 
         let mut meshes = Vec::new();
+        // glTF mesh index to its entries in `meshes`.
+        let mut mesh_map: HashMap<usize, Vec<usize>> = HashMap::new();
         for node in doc.nodes() {
             let Some(mesh) = node.mesh() else { continue };
             // A mesh without a skin follows its own node rigidly: give it a one-joint skin.
@@ -165,6 +186,7 @@ impl Model {
                 }
             }
             for (_, prims) in sets {
+                mesh_map.entry(mesh.index()).or_default().push(meshes.len());
                 meshes.push(load_mesh(&prims, &buffers, offset, node.skin().is_some())?);
             }
         }
@@ -175,6 +197,22 @@ impl Model {
             return Err(format!("{} joints, more than the 65535 supported", joints.len()));
         }
 
+        let raw = match vrm0 {
+            Some(v) => vrm0_expressions(v),
+            None => vrm1_expressions(vrm1.unwrap(), |n| doc.nodes().nth(n)?.mesh().map(|m| m.index())),
+        };
+        let expressions = raw
+            .into_iter()
+            .map(|(name, binds)| Expression {
+                name,
+                binds: binds
+                    .into_iter()
+                    .flat_map(|(m, target, weight)| mesh_map.get(&m).into_iter().flatten().map(move |&mesh| Bind { mesh, target, weight }))
+                    .filter(|b| b.target < meshes[b.mesh].targets.len())
+                    .collect(),
+            })
+            .collect();
+
         let images = images.into_iter().map(to_rgba8).collect::<Result<_, _>>()?;
         // Materials point at textures; remap them to the image each texture samples.
         let texture_image: Vec<usize> = doc.textures().map(|t| t.source().index()).collect();
@@ -182,7 +220,7 @@ impl Model {
             p.material.image = p.material.image.map(|t| texture_image[t]);
         }
 
-        Ok(Model { meshes, images, nodes, joints, humanoid, springs, vrm0: vrm0.is_some() })
+        Ok(Model { meshes, images, nodes, joints, humanoid, springs, expressions, vrm0: vrm0.is_some() })
     }
 }
 
@@ -197,6 +235,60 @@ fn humanoid(vrm: &serde_json::Value, vrm0: bool) -> HashMap<String, usize> {
     } else {
         bones.as_object().into_iter().flatten().filter_map(|(name, b)| Some((name.clone(), b["node"].as_u64()? as usize))).collect()
     }
+}
+
+/// Expression name with binds as `(glTF mesh, target, weight 0..1)`.
+type RawExpressions = Vec<(String, Vec<(usize, usize, f32)>)>;
+
+fn vrm0_expressions(vrm: &serde_json::Value) -> RawExpressions {
+    arr(&vrm["blendShapeMaster"]["blendShapeGroups"])
+        .filter_map(|g| {
+            let preset = g["presetName"].as_str().unwrap_or("unknown");
+            let name = if preset.is_empty() || preset == "unknown" { g["name"].as_str()? } else { preset };
+            let binds = arr(&g["binds"])
+                .filter_map(|b| {
+                    let weight = b["weight"].as_f64().unwrap_or(100.0) as f32 / 100.0;
+                    Some((b["mesh"].as_u64()? as usize, b["index"].as_u64()? as usize, weight))
+                })
+                .collect();
+            Some((name.to_string(), binds))
+        })
+        .collect()
+}
+
+/// VRM 1.0 preset names that differ from VRM 0.x, which `Face` uses.
+const VRM1_NAMES: [(&str, &str); 11] = [
+    ("happy", "joy"),
+    ("sad", "sorrow"),
+    ("relaxed", "fun"),
+    ("surprised", "Surprised"),
+    ("aa", "a"),
+    ("ih", "i"),
+    ("ou", "u"),
+    ("ee", "e"),
+    ("oh", "o"),
+    ("blinkLeft", "blink_l"),
+    ("blinkRight", "blink_r"),
+];
+
+fn vrm1_expressions(vrm: &serde_json::Value, node_mesh: impl Fn(usize) -> Option<usize>) -> RawExpressions {
+    let e = &vrm["expressions"];
+    e["preset"]
+        .as_object()
+        .into_iter()
+        .chain(e["custom"].as_object())
+        .flatten()
+        .map(|(name, x)| {
+            let name = VRM1_NAMES.iter().find(|(v1, _)| v1 == name).map_or(name.as_str(), |(_, v0)| v0);
+            let binds = arr(&x["morphTargetBinds"])
+                .filter_map(|b| {
+                    let weight = b["weight"].as_f64().unwrap_or(1.0) as f32;
+                    Some((node_mesh(b["node"].as_u64()? as usize)?, b["index"].as_u64()? as usize, weight))
+                })
+                .collect();
+            (name.to_string(), binds)
+        })
+        .collect()
 }
 
 /// Chains of every descendant of each group's roots, one chain per path: a node's first child continues its
@@ -278,6 +370,14 @@ fn load_mesh(prims: &[gltf::Primitive], buffers: &[gltf::buffer::Data], joint_of
             weights: weights[i],
         })
         .collect::<Vec<_>>();
+    let targets = reader
+        .read_morph_targets()
+        .map(|(p, _, _)| {
+            let mut d: Vec<Vec3> = p.map_or_else(Vec::new, |p| p.map(Vec3::from).collect());
+            d.resize(vertices.len(), Vec3::ZERO);
+            d
+        })
+        .collect();
     let primitives = prims
         .iter()
         .map(|prim| {
@@ -288,7 +388,7 @@ fn load_mesh(prims: &[gltf::Primitive], buffers: &[gltf::buffer::Data], joint_of
             Primitive { indices, material: material(prim) }
         })
         .collect();
-    Ok(Mesh { vertices, primitives })
+    Ok(Mesh { vertices, targets, primitives })
 }
 
 fn material(prim: &gltf::Primitive) -> Material {
@@ -343,10 +443,16 @@ mod tests {
     }
 
     #[test]
-    fn keqing_meshes_springs() {
+    fn keqing_meshes_expressions_springs() {
         let m = keqing();
         assert_eq!(m.meshes.len(), 4);
         assert_eq!(m.meshes.iter().map(|x| x.vertices.len()).sum::<usize>(), 17_098);
+        let face = m.meshes.iter().position(|x| x.targets.len() == 60).expect("a mesh with 60 targets");
+        assert!(m.meshes[face].targets.iter().all(|t| t.len() == m.meshes[face].vertices.len()));
+        let get = |name: &str| &m.expressions.iter().find(|e| e.name == name).unwrap_or_else(|| panic!("no {name}")).binds;
+        assert_eq!(get("blink"), &[Bind { mesh: face, target: 21, weight: 1.0 }]);
+        assert_eq!(get("Surprised").len(), 8);
+        assert_eq!(get("joy").len(), 4);
         assert_eq!(m.springs.len(), 22);
         assert_eq!(m.springs.iter().map(|c| c.joints.len()).sum::<usize>(), 94);
         let j = m.springs[0].joints[0];
@@ -354,7 +460,18 @@ mod tests {
     }
 
     #[test]
-    fn parses_vrm1_springs() {
+    fn parses_vrm1_expressions_and_springs() {
+        let vrm: serde_json::Value = serde_json::from_str(
+            r#"{"expressions": {
+                "preset": {"happy": {"morphTargetBinds": [{"node": 5, "index": 3, "weight": 0.5}]}},
+                "custom": {"wink": {"morphTargetBinds": [{"node": 5, "index": 7, "weight": 1.0}, {"node": 9, "index": 0}]}}
+            }}"#,
+        )
+        .unwrap();
+        let mut e = vrm1_expressions(&vrm, |n| (n == 5).then_some(2));
+        e.sort_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(e, vec![("joy".to_string(), vec![(2, 3, 0.5)]), ("wink".to_string(), vec![(2, 7, 1.0)])]);
+
         let spring: serde_json::Value = serde_json::from_str(
             r#"{"springs": [{"joints": [
                 {"node": 4, "stiffness": 2.0, "dragForce": 0.3, "hitRadius": 0.01, "gravityPower": 0.5, "gravityDir": [0, -1, 0]},

@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use glam::{Mat4, Quat, Vec3};
 
-use crate::model::{Joint, Model, Node};
+use crate::model::{Joint, Mesh, Model, Node};
 
 /// Bone rotations for one frame.
 ///
@@ -127,17 +127,21 @@ impl Skeleton {
     }
 }
 
-/// Every vertex of `model` skinned with `joints`, in view space.
-pub fn skin_vertices(model: &Model, joints: &[Mat4]) -> Vec<Vec3> {
-    model
-        .meshes
-        .iter()
-        .flat_map(|m| &m.vertices)
-        .map(|v| {
-            let p = Vec3::from(v.position);
-            (0..4).map(|k| v.weights[k] * joints[v.joints[k] as usize].transform_point3(p)).sum()
-        })
-        .collect()
+/// Vertex `i` of `mesh` with morph targets `(target, weight)` applied, skinned with `joints`, in view space.
+pub fn skin_vertex(mesh: &Mesh, i: usize, joints: &[Mat4], morphs: &[(usize, f32)]) -> Vec3 {
+    let v = &mesh.vertices[i];
+    let p = Vec3::from(v.position) + morphs.iter().map(|&(t, w)| w * mesh.targets[t][i]).sum::<Vec3>();
+    (0..4).map(|k| v.weights[k] * joints[v.joints[k] as usize].transform_point3(p)).sum()
+}
+
+/// Every vertex of `model` skinned with `joints`, in view space, with per-mesh morph weights if given.
+pub fn skin_vertices(model: &Model, joints: &[Mat4], morphs: Option<&[Vec<(usize, f32)>]>) -> Vec<Vec3> {
+    let mut out = Vec::with_capacity(model.meshes.iter().map(|m| m.vertices.len()).sum());
+    for (m, mesh) in model.meshes.iter().enumerate() {
+        let w = morphs.and_then(|w| w.get(m)).map_or(&[][..], |w| w);
+        out.extend((0..mesh.vertices.len()).map(|i| skin_vertex(mesh, i, joints, w)));
+    }
+    out
 }
 
 #[cfg(test)]
@@ -169,7 +173,7 @@ mod tests {
             let shoulder = sk.position(&pose, sk.bone(&format!("{side}UpperArm")).unwrap());
             assert!(hand.y < shoulder.y - 0.3, "{side} hand {hand} shoulder {shoulder}");
         }
-        let (lo, hi) = bounds(&skin_vertices(&m, &sk.joint_matrices(&pose)));
+        let (lo, hi) = bounds(&skin_vertices(&m, &sk.joint_matrices(&pose), None));
         assert!(hi.x - lo.x < 1.0, "width {}", hi.x - lo.x);
     }
 
@@ -198,5 +202,18 @@ mod tests {
         assert!(world.rotations[hair].angle_between(tilt) < 1e-3);
         let from_matrix = world.matrices[hair].to_scale_rotation_translation().1;
         assert!(from_matrix.angle_between(tilt) < 1e-3, "{}", from_matrix.angle_between(tilt));
+    }
+
+    #[test]
+    fn morphs_move_vertices() {
+        let m = keqing();
+        let sk = Skeleton::new(&m);
+        let joints = sk.joint_matrices(&Pose::default());
+        let face = m.meshes.iter().position(|x| x.targets.len() == 60).unwrap();
+        let mut morphs = vec![Vec::new(); m.meshes.len()];
+        morphs[face] = vec![(21, 1.0)];
+        let (a, b) = (skin_vertices(&m, &joints, None), skin_vertices(&m, &joints, Some(&morphs)));
+        let moved = a.iter().zip(&b).filter(|(a, b)| a.distance(**b) > 1e-5).count();
+        assert!(moved > 0 && moved <= 1495, "{moved}");
     }
 }

@@ -15,6 +15,18 @@ struct Material {
 @group(1) @binding(1) var base_tex: texture_2d<f32>;
 @group(1) @binding(2) var base_sampler: sampler;
 
+// The mesh's active morph targets: `count` pairs of target index and weight, packed four to a vec4.
+struct Morphs {
+    vertex_count: u32,
+    count: u32,
+    targets: array<vec4<u32>, 4>,
+    weights: array<vec4<f32>, 4>,
+}
+
+@group(2) @binding(0) var<uniform> morphs: Morphs;
+// Position deltas, three floats each, at `target × vertex_count + vertex`.
+@group(2) @binding(1) var<storage, read> deltas: array<f32>;
+
 struct VertexOut {
     @builtin(position) clip: vec4<f32>,
     @location(0) uv: vec2<f32>,
@@ -22,14 +34,20 @@ struct VertexOut {
 
 @vertex
 fn vs_main(
+    @builtin(vertex_index) vertex: u32,
     @location(0) position: vec3<f32>,
     @location(1) uv: vec2<f32>,
     @location(2) joint: vec4<u32>,
     @location(3) weight: vec4<f32>,
 ) -> VertexOut {
+    var p = position;
+    for (var i = 0u; i < morphs.count; i++) {
+        let k = 3u * (morphs.targets[i / 4u][i % 4u] * morphs.vertex_count + vertex);
+        p += morphs.weights[i / 4u][i % 4u] * vec3<f32>(deltas[k], deltas[k + 1u], deltas[k + 2u]);
+    }
     let skin = joints[joint.x] * weight.x + joints[joint.y] * weight.y + joints[joint.z] * weight.z + joints[joint.w] * weight.w;
     var out: VertexOut;
-    out.clip = view_proj * skin * vec4<f32>(position, 1.0);
+    out.clip = view_proj * skin * vec4<f32>(p, 1.0);
     out.uv = uv;
     return out;
 }

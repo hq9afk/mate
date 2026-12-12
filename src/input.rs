@@ -55,6 +55,7 @@ impl PointerHandler for App {
             match event.kind {
                 PointerEventKind::Enter { .. } | PointerEventKind::Motion { .. } if current => {
                     self.pointer_local = Some((lx, ly));
+                    self.face.hover(true);
                     if let Some((dx, dy)) = self.drag {
                         let (gx, gy) = global();
                         self.move_to(qh, (gx, gy), (gx - dx, gy - dy));
@@ -66,14 +67,19 @@ impl PointerHandler for App {
                         self.move_to(qh, (gx, gy), (gx - dx, gy - dy));
                     }
                 }
-                PointerEventKind::Leave { .. } if current => self.pointer_local = None,
+                PointerEventKind::Leave { .. } if current => {
+                    self.pointer_local = None;
+                    self.face.hover(false);
+                }
                 PointerEventKind::Press { button: BTN_LEFT, .. } if current => {
                     let (gx, gy) = global();
                     self.drag = Some((gx - surface_origin.0, gy - surface_origin.1));
+                    self.face.press();
                 }
                 PointerEventKind::Release { button: BTN_LEFT, .. } if self.drag.is_some() => {
                     self.drag = None;
                     self.grab = None;
+                    self.face.release();
                 }
                 _ => {}
             }

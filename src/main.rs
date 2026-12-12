@@ -1,6 +1,7 @@
 mod animation;
 mod app;
 mod colliders;
+mod expression;
 mod geometry;
 mod hyprland;
 mod input;
@@ -14,7 +15,7 @@ use std::{
     ffi::c_void,
     path::{Path, PathBuf},
     ptr::NonNull,
-    time::Instant,
+    time::{Instant, SystemTime},
 };
 
 use smithay_client_toolkit::{
@@ -24,6 +25,7 @@ use wayland_client::{Connection, globals::registry_queue_init};
 
 use animation::{Animator, LEANS, base_pose, padded_bounds, reachable_points};
 use app::App;
+use expression::Face;
 use geometry::Silhouette;
 use model::Model;
 use physics::Physics;
@@ -64,11 +66,13 @@ fn main() {
         SILHOUETTE_BANDS,
     );
     let size = (CHARACTER_HEIGHT * (extent.x / extent.y) as f64, CHARACTER_HEIGHT);
-    log::debug!("framed the reach of every pose in {:.2?}", started.elapsed());
+    log::debug!("framed the reach of every pose and expression in {:.2?}", started.elapsed());
     log::info!("character {:.0}x{:.0}", size.0, size.1);
 
     // Start settled, so nothing jumps when she first appears.
     physics.pre_roll(1.0, &skeleton.world(&base));
+    let seed = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64);
+    let face = Face::new(model.expressions.clone(), model.meshes.len(), seed);
 
     if hyprland::available() && hyprland::layer_animations_enabled() {
         log::warn!(
@@ -118,6 +122,7 @@ fn main() {
         animator: Animator::new(&skeleton, base),
         skeleton,
         physics,
+        face,
         drag: None,
         pointer_local: None,
         start: now,

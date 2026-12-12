@@ -23,6 +23,7 @@ use wayland_client::{
 
 use crate::{
     animation::Animator,
+    expression::Face,
     geometry::{Rect, Silhouette},
     hyprland,
     physics::Physics,
@@ -77,6 +78,7 @@ pub struct App {
     pub skeleton: Skeleton,
     pub animator: Animator,
     pub physics: Physics,
+    pub face: Face,
 
     /// Pointer offset from the surface origin while dragging.
     pub drag: Option<(f64, f64)>,
@@ -117,7 +119,7 @@ impl App {
 
         let now = Instant::now();
         let full_rate =
-            self.drag.is_some() || !self.animator.settled() || self.physics.moving();
+            self.drag.is_some() || !self.animator.settled() || self.physics.moving() || self.face.transitioning();
         let pet = self.pet.as_mut().unwrap();
         let surface = pet.surface.wl_surface();
         surface.frame(qh, FrameCallbackData(surface.clone()));
@@ -130,12 +132,14 @@ impl App {
 
         let dt = (now - self.last_update).as_secs_f32().min(0.1);
         self.animator.update(dt);
+        self.face.update(dt);
         self.last_update = now;
         self.last_draw = now;
         let mut pose = self.animator.pose(&self.skeleton, (now - self.start).as_secs_f32());
         self.physics.step(dt, &self.skeleton.world(&pose));
         self.physics.apply(&mut pose);
         self.renderer.update_joints(&self.skeleton.joint_matrices(&pose));
+        self.renderer.update_morphs(&self.face.morph_weights());
         // The frame request is committed together with the buffer by `present`.
         self.renderer.draw(&pet.target);
         pet.drawn = true;
