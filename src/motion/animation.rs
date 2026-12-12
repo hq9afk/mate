@@ -1,4 +1,4 @@
-use std::f32::consts::TAU;
+use std::{f32::consts::TAU, rc::Rc};
 
 use glam::{Quat, Vec2, Vec3};
 
@@ -8,6 +8,7 @@ use crate::{
     motion::physics::Physics,
     desktop::geometry::Silhouette,
     avatar::skeleton::{Pose, Skeleton, skin_vertex, skin_vertices},
+    motion::clip::{Clip, Clips},
     motion::stance::{ARM_LIMIT, Gait, LEAN_LIMIT, LEG_LIMIT, Stance, Sway, apply_lean, contact, cycle, stance_pose},
 };
 
@@ -35,6 +36,10 @@ const ELBOW_BEND: f32 = 10.0;
 const FRAME_PAD: f32 = 0.02;
 /// How long a change of stance takes, in seconds.
 pub const TRANSITION: f32 = 0.25;
+/// How long an idle action takes to fade in and out, in seconds: Mate Engine's `IDLE_TRANSITION_TIME`.
+pub const ACTION_FADE: f32 = 1.0;
+/// Clip samples per second of clip in the frame of `Stand` (idle actions).
+const CLIP_FRAMING: f32 = 1.0;
 
 /// Arms lowered from the T-pose, elbows slightly bent. Spring chains are left to the physics.
 pub fn base_pose(sk: &Skeleton) -> Pose {
@@ -185,6 +190,25 @@ pub fn visit_reach(
     }
 }
 
+/// A clip's pose with head and eyes at each look-at limit, each with spring joints at rest and leaning along each of
+/// `LEANS`: breathing and sway are left out, as the frame's padding covers them.
+fn clip_extremes(sk: &Skeleton, clip: &Pose, physics: &Physics, stance: Stance) -> Vec<Pose> {
+    let planted = if stance.planted() { 1.0 } else { 0.0 };
+    let mut poses = Vec::new();
+    for (x, y) in [(0.0, 0.0), (1.0, 1.0), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0)] {
+        let head = Vec2::new(x * HEAD_YAW_LIMIT, y * HEAD_PITCH_LIMIT);
+        let pose = compose(sk, clip, 0.0, 0.0, head, Vec2::new(x, y) * EYE_LIMIT, planted);
+        for &toward in [Vec3::ZERO].iter().chain(&LEANS) {
+            let mut p = pose.clone();
+            for (node, q) in physics.leaning(toward) {
+                p.set_world(node, q);
+            }
+            poses.push(p);
+        }
+    }
+    poses
+}
+
 /// `(lo, hi)` grown to take in `more`.
 pub fn bounds((lo, hi): (Vec3, Vec3), more: &[Vec3]) -> (Vec3, Vec3) {
     more.iter().fold((lo, hi), |(lo, hi), &p| (lo.min(p), hi.max(p)))
@@ -205,6 +229,8 @@ pub struct Stances {
     pub bases: Vec<Vec<Quat>>,
     /// View-space box covering everything the stance can reach.
     pub frames: Vec<(Vec3, Vec3)>,
+    /// `Stand`'s frame with every idle action, which the surface takes only while one plays.
+    pub acting: (Vec3, Vec3),
     /// The click-through outline of the stance at rest, and the view-space box it is normalised to.
     pub outlines: Vec<(Silhouette, (Vec3, Vec3))>,
     /// The point that meets an edge (`stance::contact`).
@@ -215,14 +241,18 @@ pub struct Stances {
     pub lifted_seat: Vec3,
     pub lifted_feet: Vec3,
     pub gait: Gait,
+    pub clips: Rc<Clips>,
 }
 
 impl Stances {
     /// Frames every stance, with outlines of `bands` bands. `physics` must be based on the standing `base`.
-    pub fn build(model: &Model, sk: &Skeleton, base: &Pose, physics: &Physics, bands: usize) -> Stances {
+    /// Standing, her frame covers the idle actions too, whose soles this measures.
+    pub fn build(model: &Model, sk: &Skeleton, base: &Pose, physics: &Physics, mut clips: Clips, bands: usize) -> Stances {
         let poses: Vec<Pose> = Stance::ALL.iter().map(|&s| stance_pose(sk, base, s)).collect();
         let waist = contact(model, sk, &poses[Stance::Lifted.index()], Stance::Lifted);
-        let gait = Gait::new(sk, base, contact(model, sk, base, Stance::Stand).y);
+        let soles = contact(model, sk, base, Stance::Stand).y;
+        clips.measure_soles(sk, soles);
+        let gait = Gait::new(sk, base, soles);
         // One stance after another: threads would be faster, but their allocator arenas keep about 30 MB of the
         // freed skinning buffers for good.
         let built: Vec<_> = Stance::ALL
@@ -234,6 +264,18 @@ impl Stances {
                 ph.rebase(&bases);
                 let mut frame = EMPTY;
                 visit_reach(model, sk, pose, &ph, &LEANS, s, waist, &gait, |p| frame = bounds(frame, p));
+                let without_clips = frame;
+                let played: Vec<&Clip> = match s {
+                    Stance::Stand => clips.idles.iter().collect(),
+                    _ => Vec::new(),
+                };
+                for clip in played {
+                    for i in 0..(clip.length * CLIP_FRAMING).ceil() as usize {
+                        for p in clip_extremes(sk, &clip.sample(i as f32 / CLIP_FRAMING), &ph, s) {
+                            frame = bounds(frame, &skin_vertices(model, &sk.joint_matrices(&p), None));
+                        }
+                    }
+                }
                 // Two passes over the rest poses: bounds, then the outline normalised to them.
                 let mut rest = EMPTY;
                 visit_reach(model, sk, pose, &ph, &[], s, waist, &gait, |p| rest = bounds(rest, p));
@@ -246,8 +288,9 @@ impl Stances {
                     Silhouette::add(&mut bands_of, normalised);
                 });
                 let outline = (Silhouette::from_bands(bands_of), rest);
-                let frame = padded(frame);
-                (bases, frame, outline, contact(model, sk, pose, s))
+                // Standing, the idle actions get a frame of their own, so she isn't drawn bigger than she is.
+                let (frame, acting) = if s == Stance::Stand { (without_clips, frame) } else { (frame, EMPTY) };
+                (bases, padded(frame), outline, contact(model, sk, pose, s), padded(acting))
             })
             .collect();
         let lifted = &poses[Stance::Lifted.index()];
@@ -257,14 +300,17 @@ impl Stances {
             poses,
             bases: Vec::new(),
             frames: Vec::new(),
+            acting: EMPTY,
             outlines: Vec::new(),
             contacts: Vec::new(),
             waist,
             lifted_seat,
             lifted_feet,
             gait,
+            clips: Rc::new(clips),
         };
-        for (bases, frame, outline, contact) in built {
+        s.acting = built[Stance::Stand.index()].4;
+        for (bases, frame, outline, contact, _) in built {
             s.bases.push(bases);
             s.frames.push(frame);
             s.outlines.push(outline);
@@ -300,12 +346,24 @@ pub struct Animator {
     /// The last stance with a cycle, which eases out after she leaves it, and its phase in radians.
     cycling: Stance,
     phase: f32,
+    clips: Rc<Clips>,
+    /// Seconds of animation so far.
+    clock: f32,
+    action: Option<Action>,
     sway: Sway,
     head_position: Vec3,
     head: Vec2,
     eyes: Vec2,
     head_target: Vec2,
     eyes_target: Vec2,
+}
+
+/// An idle action: which of `Clips::idles`, when it started, how far it has faded in, and whether it is wanted.
+struct Action {
+    clip: usize,
+    start: f32,
+    weight: f32,
+    on: bool,
 }
 
 fn smoothstep(t: f32) -> f32 {
@@ -333,6 +391,9 @@ impl Animator {
             covered: vec![stance],
             cycling: stance,
             phase: 0.0,
+            clips: stances.clips.clone(),
+            clock: 0.0,
+            action: None,
             sway: Sway::default(),
             head_position,
             head: Vec2::ZERO,
@@ -383,11 +444,46 @@ impl Animator {
         smoothstep(self.progress)
     }
 
+    /// Plays idle action `clip` (an index into `Clips::idles`), fading it in over `ACTION_FADE`, or fades out the one
+    /// playing for `None`.
+    pub fn act(&mut self, clip: Option<usize>) {
+        match (clip, &mut self.action) {
+            (Some(c), Some(a)) if a.clip == c => a.on = true,
+            (Some(c), _) if c < self.clips.idles.len() => {
+                self.action = Some(Action { clip: c, start: self.clock, weight: 0.0, on: true });
+            }
+            (None, Some(a)) => a.on = false,
+            _ => {}
+        }
+    }
+
+    /// Whether an idle action is wanted now.
+    pub fn acting(&self) -> bool {
+        self.action.as_ref().is_some_and(|a| a.on)
+    }
+
+    /// Whether an idle action shows at all, fading included, so the frame must cover it.
+    pub fn action_shown(&self) -> bool {
+        self.action.is_some()
+    }
+
+    /// How much of her pose is a clip, 0 to 1: the idle action's weight.
+    fn mocap(&self) -> f32 {
+        self.playing().map_or(0.0, |(_, _, w)| w)
+    }
+
+    /// The idle action playing, its clip time and its eased weight.
+    fn playing(&self) -> Option<(&Clip, f32, f32)> {
+        let a = self.action.as_ref().filter(|a| a.weight > 0.0)?;
+        Some((&self.clips.idles[a.clip], self.clock - a.start, smoothstep(a.weight)))
+    }
+
     fn base(&self) -> Pose {
-        if self.progress >= 1.0 {
-            self.poses[self.stance.index()].clone()
-        } else {
-            Pose::blend(&self.from, &self.poses[self.stance.index()], self.eased())
+        let to = self.poses[self.stance.index()].clone();
+        let base = if self.progress >= 1.0 { to } else { Pose::blend(&self.from, &to, self.eased()) };
+        match self.playing() {
+            Some((clip, t, w)) => Pose::blend(&base, &clip.sample(t), w),
+            None => base,
         }
     }
 
@@ -395,9 +491,14 @@ impl Animator {
         self.from_share.lerp(Self::share_of(self.stance), self.eased())
     }
 
-    /// The view-space point that meets her edge now, eased from the last stance's during a transition.
+    /// The view-space point that meets her edge now, eased from the last stance's during a transition. An idle
+    /// action moves her soles, so its own sole height is eased in with it.
     pub fn contact(&self) -> Vec3 {
-        self.from_contact.lerp(self.contacts[self.stance.index()], self.eased())
+        let mut c = self.from_contact.lerp(self.contacts[self.stance.index()], self.eased());
+        if let Some((clip, t, w)) = self.playing() {
+            c.y += (clip.sole(t) - c.y) * w;
+        }
+        c
     }
 
     /// Puts the contact at the current stance's at once, for a stance a drag placed her in.
@@ -435,6 +536,15 @@ impl Animator {
             }
         }
         self.phase = (self.phase + moved.abs() / self.gait.stride() * TAU) % TAU;
+        self.clock += dt;
+        // Fades with the stance change when walking, sitting or a press ends it.
+        let step = dt / if self.stance == Stance::Stand { ACTION_FADE } else { TRANSITION };
+        if let Some(a) = &mut self.action {
+            a.weight = (a.weight + if a.on { step } else { -step }).clamp(0.0, 1.0);
+            if !a.on && a.weight <= 0.0 {
+                self.action = None;
+            }
+        }
         self.sway.update(dt, velocity, self.stance == Stance::Lifted);
     }
 
@@ -444,6 +554,7 @@ impl Animator {
             && (self.eyes_target - self.eyes).abs().max_element() < SETTLED
             && self.progress >= 1.0
             && !self.sway.moving()
+            && self.action.is_none()
     }
 
     /// The pose at `t` seconds since start.
@@ -451,7 +562,9 @@ impl Animator {
         let breath = (TAU * t / BREATH_PERIOD).sin();
         let sway = (TAU * t / SWAY_PERIOD).sin();
         let share = self.share();
-        let mut p = compose(sk, &self.base(), breath, sway, self.head, self.eyes, share.x);
+        // Mocap leads the head and eyes itself: the look-at fades out while a clip shows.
+        let free = 1.0 - self.mocap();
+        let mut p = compose(sk, &self.base(), breath, sway, self.head * free, self.eyes * free, share.x);
         cycle(&mut p, self.cycling, self.phase, share.z, &self.gait);
         self.sway.apply(sk, &mut p, self.waist, share.y);
         p
@@ -466,7 +579,7 @@ impl Animator {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{desktop::behaviour::SETTLE, motion::colliders, avatar::model::keqing, motion::physics::Physics, motion::stance::Side};
+    use crate::{desktop::behaviour::SETTLE, motion::clip::baked, motion::colliders, avatar::model::keqing, motion::physics::Physics, motion::stance::Side};
 
     fn setup() -> (Model, Skeleton, Physics, Stances) {
         let m = keqing();
@@ -474,7 +587,7 @@ mod tests {
         let base = base_pose(&sk);
         let mut physics = Physics::new(&m, &sk, &base, colliders::build(&m, &sk, &base));
         physics.pre_roll(1.0, &sk.world(&base));
-        let stances = Stances::build(&m, &sk, &base, &physics, 64);
+        let stances = Stances::build(&m, &sk, &base, &physics, baked(&sk), 64);
         (m, sk, physics, stances)
     }
 
@@ -601,6 +714,43 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn mocap_ignores_the_cursor() {
+        let (_, sk, _, st) = setup();
+        let looks = |a: &mut Animator| {
+            let mut out = Vec::new();
+            for look in [Vec2::ZERO, Vec2::new(45.0, 30.0)] {
+                a.set_look(look, look.clamp(Vec2::splat(-10.0), Vec2::splat(10.0)));
+                out.push(sk.joint_matrices(&a.pose(&sk, 1.0)));
+            }
+            out
+        };
+        let same = |m: &[Vec<glam::Mat4>]| m[0].iter().zip(&m[1]).all(|(a, b)| a.abs_diff_eq(*b, 1e-5));
+        // An idle action at full weight.
+        let mut a = Animator::new(&sk, &st, Stance::Stand);
+        assert!(!same(&looks(&mut a)), "the procedural idle follows the cursor");
+        a.act(Some(0));
+        a.update(ACTION_FADE + 0.1, Vec2::ZERO, 0.0);
+        assert!(same(&looks(&mut a)), "an idle action follows the cursor");
+    }
+
+    #[test]
+    fn clips_stay_inside_frames() {
+        let (m, sk, physics, st) = setup();
+        let still = Vec3::ZERO;
+        // Every idle action standing, faded in and out.
+        for i in 0..st.clips.idles.len() {
+            let mut a = Animator::new(&sk, &st, Stance::Stand);
+            let mut ph = physics.clone();
+            a.act(Some(i));
+            let frames = ((st.clips.idles[i].length + ACTION_FADE) * 60.0) as u32;
+            let what = format!("{}", st.clips.idles[i].name);
+            run_inside(&m, &sk, &mut a, &mut ph, 0.0, frames, still, 15, st.acting, 0.0, &what);
+            a.act(None);
+            run_inside(&m, &sk, &mut a, &mut ph, 0.0, 66, still, 6, st.acting, 0.0, &format!("{what} out"));
         }
     }
 

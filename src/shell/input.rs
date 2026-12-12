@@ -85,6 +85,7 @@ impl PointerHandler for App {
                     self.drag = Some(Drag { offset, since: Instant::now(), released: false });
                     (self.attached, self.carry) = (None, (0.0, 0.0));
                     self.set_stance(Stance::Lifted, TRANSITION);
+                    self.animator.act(None);
                     self.face.press();
                 }
                 PointerEventKind::Release { button: BTN_LEFT, .. } if let Some(drag) = &mut self.drag => {

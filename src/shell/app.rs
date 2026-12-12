@@ -206,7 +206,11 @@ impl App {
             // Waiting for the configure that brings the new size; it draws.
             return;
         }
-        let want = self.fit(self.stances.frame(self.animator.covered()));
+        let mut want = self.stances.frame(self.animator.covered());
+        if self.animator.action_shown() {
+            want = (want.0.min(self.stances.acting.0), want.1.max(self.stances.acting.1));
+        }
+        let want = self.fit(want);
         if want != self.frame && !self.resize_frame(want) {
             return;
         }
@@ -252,12 +256,19 @@ impl App {
         pet.drawn = true;
     }
 
-    /// Runs her behaviour on an edge she is not held on: sets her stance, and returns how many pixels she moves
-    /// along the edge this frame.
+    /// Runs her behaviour while she is not held, on an edge or in mid-air: sets her stance and idle action, and
+    /// returns how many pixels she moves along the edge this frame.
     fn behave(&mut self, dt: f32) -> f64 {
-        let (Some((edge, _)), None) = (self.attached, &self.drag) else { return 0.0 };
-        let room = self.room(edge);
+        if self.drag.is_some() {
+            return 0.0;
+        }
+        let edge = self.attached.map(|(e, _)| e);
+        let room = edge.map_or((0.0, 0.0), |e| self.room(e));
         let step = self.behaviour.update(dt, &Ctx { edge, hovered: self.pointer_local.is_some(), room });
+        if step.action.is_some() && !self.animator.acting() {
+            log::debug!("idle action {:?} on {edge:?}", step.action);
+        }
+        self.animator.act(step.action);
         if step.stance != self.animator.stance() {
             log::debug!("{:?} to {:?} on {edge:?}", self.animator.stance(), step.stance);
         }

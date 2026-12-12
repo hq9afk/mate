@@ -24,6 +24,7 @@ use desktop::{
 };
 use motion::{
     animation::{Animator, Stances, base_pose},
+    clip::Clips,
     colliders,
     physics::Physics,
     stance::Stance,
@@ -58,15 +59,19 @@ fn main() {
     // rebuilding while she moves. Its click-through outline covers her with hair and skirt at rest: a clickable
     // box around everywhere they could swing would catch clicks meant for windows beside her.
     let started = Instant::now();
-    let mut stances = Stances::build(&model, &skeleton, &base, &physics, SILHOUETTE_BANDS);
+    let clips = Clips::load(&path.parent().unwrap_or(Path::new(".")).join("clips"), &skeleton);
+    log::info!("loaded {} idle actions in {:.2?}", clips.idles.len(), started.elapsed());
+    let started = Instant::now();
+    let mut stances = Stances::build(&model, &skeleton, &base, &physics, clips, SILHOUETTE_BANDS);
     let outlines = std::mem::take(&mut stances.outlines);
+    let actions = stances.clips.idles.len();
     log::info!("framed the reach of every stance and expression in {:.2?}", started.elapsed());
     let (stand_min, stand_max) = stances.frames[Stance::Stand.index()];
     // Pixels per metre, the same in every stance: standing, she is `CHARACTER_HEIGHT` tall with her reach.
     let ppm = CHARACTER_HEIGHT / (stand_max.y - stand_min.y) as f64;
-    for s in Stance::ALL {
-        let (min, max) = stances.frames[s.index()];
-        log::info!("{s:?}: {:.0}x{:.0}", ((max.x - min.x) as f64 * ppm).ceil(), ((max.y - min.y) as f64 * ppm).ceil());
+    let named = Stance::ALL.iter().map(|s| (format!("{s:?}"), stances.frames[s.index()]));
+    for (name, (min, max)) in named.chain([("idle actions".to_string(), stances.acting)]) {
+        log::info!("{name}: {:.0}x{:.0}", ((max.x - min.x) as f64 * ppm).ceil(), ((max.y - min.y) as f64 * ppm).ceil());
     }
     let seed = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64);
     let face = Face::new(model.expressions.clone(), model.meshes.len(), seed);
@@ -122,7 +127,7 @@ fn main() {
         skeleton,
         physics,
         face,
-        behaviour: Behaviour::new(seed.rotate_left(32), ppm),
+        behaviour: Behaviour::new(seed.rotate_left(32), ppm, actions),
         drag: None,
         attached: None,
         carry: (0.0, 0.0),

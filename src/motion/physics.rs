@@ -300,7 +300,7 @@ mod tests {
     #[test]
     fn idle_sway_is_not_moving() {
         let (m, sk, base, mut ph) = setup();
-        let stances = crate::motion::animation::Stances::build(&m, &sk, &base, &ph, 64);
+        let stances = crate::motion::animation::Stances::build(&m, &sk, &base, &ph, crate::motion::clip::baked(&sk), 64);
         let a = crate::motion::animation::Animator::new(&sk, &stances, crate::motion::stance::Stance::Stand);
         // Ten seconds of breathing and sway at 60 frames per second: the hair sways, but idle frames suffice.
         for f in 0..600 {
