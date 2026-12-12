@@ -74,7 +74,6 @@ pub struct Behaviour {
 fn rest(edge: Option<Edge>) -> Stance {
     match edge {
         None | Some(Edge::Bottom) => Stance::Stand,
-        Some(Edge::Top) => Stance::Hang,
         Some(Edge::Left) => Stance::Cling(Side::Left),
         Some(Edge::Right) => Stance::Cling(Side::Right),
     }

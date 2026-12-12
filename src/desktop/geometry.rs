@@ -37,25 +37,23 @@ pub fn area_at(areas: &[Rect], px: f64, py: f64) -> Option<usize> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Edge {
     Bottom,
-    Top,
     Left,
     Right,
 }
 
 /**
-Whether `areas[i]`'s `edge` at `along` (`x` for top and bottom, `y` for the sides) is an outer edge of the
+Whether `areas[i]`'s `edge` at `along` (`x` for the bottom, `y` for the sides) is an outer edge of the
 desktop there: on the edge, with no other area just past it.
 */
 pub fn outer(areas: &[Rect], i: usize, edge: Edge, along: f64) -> bool {
     let a = areas[i];
     let (px, py) = match edge {
         Edge::Bottom => (along, a.y + a.h + 0.5),
-        Edge::Top => (along, a.y - 0.5),
         Edge::Left => (a.x - 0.5, along),
         Edge::Right => (a.x + a.w + 0.5, along),
     };
     let on = match edge {
-        Edge::Bottom | Edge::Top => along >= a.x && along < a.x + a.w,
+        Edge::Bottom => along >= a.x && along < a.x + a.w,
         Edge::Left | Edge::Right => along >= a.y && along < a.y + a.h,
     };
     on && !areas.iter().enumerate().any(|(j, b)| j != i && b.contains(px, py))
@@ -68,7 +66,7 @@ another area lies just past.
 pub fn stretches(areas: &[Rect], i: usize, edge: Edge) -> Vec<(f64, f64)> {
     let a = areas[i];
     let (lo, hi) = match edge {
-        Edge::Bottom | Edge::Top => (a.x, a.x + a.w),
+        Edge::Bottom => (a.x, a.x + a.w),
         Edge::Left | Edge::Right => (a.y, a.y + a.h),
     };
     let mut cuts: Vec<(f64, f64)> = areas
@@ -79,7 +77,6 @@ pub fn stretches(areas: &[Rect], i: usize, edge: Edge) -> Vec<(f64, f64)> {
             // The line just past the edge, and the span of `b` along it if `b` covers that line.
             let (line, b0, b1, s0, s1) = match edge {
                 Edge::Bottom => (a.y + a.h + 0.5, b.y, b.y + b.h, b.x, b.x + b.w),
-                Edge::Top => (a.y - 0.5, b.y, b.y + b.h, b.x, b.x + b.w),
                 Edge::Left => (a.x - 0.5, b.x, b.x + b.w, b.y, b.y + b.h),
                 Edge::Right => (a.x + a.w + 0.5, b.x, b.x + b.w, b.y, b.y + b.h),
             };
@@ -108,19 +105,17 @@ pub fn stretch(areas: &[Rect], i: usize, edge: Edge, along: f64) -> Option<(f64,
 
 /**
 The outer edge of `areas[i]` she attaches to while held, if any is within `reach`: the bottom by her `seat`,
-then the sides and top by her `body`'s outline, all in global pixels.
+then the sides by her `body`'s outline, all in global pixels.
 */
 pub fn snap(areas: &[Rect], i: usize, seat: (f64, f64), body: Rect, reach: f64) -> Option<Edge> {
     let a = areas[i];
-    let (cx, cy) = (body.x + body.w / 2.0, body.y + body.h / 2.0);
+    let cy = body.y + body.h / 2.0;
     if seat.1 >= a.y + a.h - reach && outer(areas, i, Edge::Bottom, seat.0) {
         Some(Edge::Bottom)
     } else if body.x <= a.x + reach && outer(areas, i, Edge::Left, cy) {
         Some(Edge::Left)
     } else if body.x + body.w >= a.x + a.w - reach && outer(areas, i, Edge::Right, cy) {
         Some(Edge::Right)
-    } else if body.y <= a.y + reach && outer(areas, i, Edge::Top, cx) {
-        Some(Edge::Top)
     } else {
         None
     }
@@ -136,7 +131,6 @@ pub fn lands(areas: &[Rect], i: usize, feet: (f64, f64), reach: f64) -> bool {
 pub fn on_edge(area: Rect, edge: Edge, contact: (f64, f64), origin: (f64, f64)) -> (f64, f64) {
     match edge {
         Edge::Bottom => (origin.0, area.y + area.h - contact.1),
-        Edge::Top => (origin.0, area.y - contact.1),
         Edge::Left => (area.x - contact.0, origin.1),
         Edge::Right => (area.x + area.w - contact.0, origin.1),
     }
@@ -256,9 +250,6 @@ mod tests {
         assert!(!outer(&LAYOUT, 0, Edge::Right, -1000.0));
         assert!(outer(&LAYOUT, 0, Edge::Right, -500.0));
         assert!(!outer(&LAYOUT, 1, Edge::Left, -1000.0));
-        assert!(outer(&LAYOUT, 0, Edge::Top, 0.0));
-        // HDMI-A-1's top is under DP-3.
-        assert!(!outer(&LAYOUT, 2, Edge::Top, 500.0));
         assert!(outer(&LAYOUT, 2, Edge::Left, 500.0));
         // Off the edge's own span.
         assert!(!outer(&LAYOUT, 2, Edge::Bottom, 2500.0));
@@ -271,11 +262,10 @@ mod tests {
         assert_eq!(stretch(&LAYOUT, 0, Edge::Bottom, 2500.0), Some((1920.0, 3520.0)));
         assert_eq!(stretch(&LAYOUT, 0, Edge::Bottom, 100.0), None);
         assert_eq!(stretches(&LAYOUT, 0, Edge::Right), [(-758.0, 0.0)]);
-        // HDMI-A-1's left side is one stretch, its top none.
+        // HDMI-A-1's left side is one stretch.
         assert_eq!(stretches(&LAYOUT, 2, Edge::Left), [(0.0, 1080.0)]);
-        assert_eq!(stretches(&LAYOUT, 2, Edge::Top), []);
         // Stretches agree with `outer`.
-        for (i, edge) in [(0, Edge::Bottom), (0, Edge::Right), (1, Edge::Left), (2, Edge::Top), (0, Edge::Top)] {
+        for (i, edge) in [(0, Edge::Bottom), (0, Edge::Right), (1, Edge::Left), (2, Edge::Left)] {
             for along in (-2000..7000).step_by(37).map(f64::from) {
                 assert_eq!(stretch(&LAYOUT, i, edge, along).is_some(), outer(&LAYOUT, i, edge, along), "{i} {edge:?} {along}");
             }
@@ -285,7 +275,7 @@ mod tests {
     #[test]
     fn snap_by_edge_and_priority() {
         let body = |x: f64, y: f64| Rect { x, y, w: 200.0, h: 300.0 };
-        // HDMI-A-1: seat near the bottom, body near a side, then near the top (which is inner here).
+        // HDMI-A-1: seat near the bottom, body near a side, then near the top, which never attaches.
         assert_eq!(snap(&LAYOUT, 2, (500.0, 1070.0), body(400.0, 800.0), 24.0), Some(Edge::Bottom));
         assert_eq!(snap(&LAYOUT, 2, (500.0, 1000.0), body(400.0, 700.0), 24.0), None);
         assert_eq!(snap(&LAYOUT, 2, (100.0, 600.0), body(10.0, 300.0), 24.0), Some(Edge::Left));
@@ -293,8 +283,8 @@ mod tests {
         assert_eq!(snap(&LAYOUT, 2, (500.0, 300.0), body(400.0, 5.0), 24.0), None);
         // Bottom-left corner: bottom wins.
         assert_eq!(snap(&LAYOUT, 2, (100.0, 1070.0), body(0.0, 780.0), 24.0), Some(Edge::Bottom));
-        // DP-3's top is outer; its left side wins over it in the corner.
-        assert_eq!(snap(&LAYOUT, 0, (500.0, -1000.0), body(400.0, -1430.0), 24.0), Some(Edge::Top));
+        // DP-3's top is outer but never attaches; in its corner the left side does.
+        assert_eq!(snap(&LAYOUT, 0, (500.0, -1000.0), body(400.0, -1430.0), 24.0), None);
         assert_eq!(snap(&LAYOUT, 0, (-1500.0, -1000.0), body(-1600.0, -1430.0), 24.0), Some(Edge::Left));
         // Above HDMI-A-1, DP-3's bottom is inner.
         assert_eq!(snap(&LAYOUT, 0, (500.0, -10.0), body(400.0, -300.0), 24.0), None);

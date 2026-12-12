@@ -34,20 +34,17 @@ pub enum Stance {
     Sit,
     /// Holding a side edge.
     Cling(Side),
-    /// Hanging from a top edge by both hands.
-    Hang,
     /// Walking along a bottom edge towards a side.
     Walk(Side),
 }
 
 impl Stance {
-    pub const ALL: [Stance; 8] = [
+    pub const ALL: [Stance; 7] = [
         Stance::Stand,
         Stance::Lifted,
         Stance::Sit,
         Stance::Cling(Side::Left),
         Stance::Cling(Side::Right),
-        Stance::Hang,
         Stance::Walk(Side::Left),
         Stance::Walk(Side::Right),
     ];
@@ -156,15 +153,13 @@ pub fn stance_pose(sk: &Skeleton, base: &Pose, stance: Stance) -> Pose {
                 a.turn(&mut pose, foot, k, Quat::from_rotation_x(20f32.to_radians()));
             }
         }
-        Stance::Hang | Stance::Cling(_) => {
+        Stance::Cling(_) => {
             // Arms start from the T-pose rather than the lowered base.
             pose = Pose::default();
             dangle_legs(&a, &mut pose);
             for side in ["left", "right"] {
                 let Some(([upper, lower, hand], sx)) = a.limb(side, ["UpperArm", "LowerArm", "Hand"]) else { continue };
                 let (up, fore) = match stance {
-                    // Overhead, hands together above the head.
-                    Stance::Hang => (Vec3::new(sx * 0.26, 1.0, 0.0), Vec3::new(-sx * 0.05, 1.0, 0.05)),
                     // The arm on the edge's side reaches up and out to it; the other reaches across in front.
                     Stance::Cling(edge) if edge.sign() == sx => (Vec3::new(sx, 0.85, 0.0), Vec3::new(sx, 1.2, 0.0)),
                     Stance::Cling(edge) => {
@@ -195,8 +190,8 @@ fn under(sk: &Skeleton, mut node: usize, ancestor: usize) -> bool {
 }
 
 /**
-The view-space point of `pose` that meets the edge in `stance`: soles for `Stand`, seat for `Sit`, the top of
-the hands for `Hang`, the outer hand for `Cling`, and the waist the pointer holds for `Lifted`.
+The view-space point of `pose` that meets the edge in `stance`: soles for `Stand`, seat for `Sit`, the outer
+hand for `Cling`, and the waist the pointer holds for `Lifted`.
 */
 pub fn contact(model: &Model, sk: &Skeleton, pose: &Pose, stance: Stance) -> Vec3 {
     if stance == Stance::Lifted {
@@ -235,7 +230,6 @@ pub fn contact(model: &Model, sk: &Skeleton, pose: &Pose, stance: Stance) -> Vec
     let found = match stance {
         Stance::Stand | Stance::Walk(_) => pick(&|_| true, &|p| p.y),
         Stance::Sit => pick(&on_seat, &|p| p.y),
-        Stance::Hang => pick(&on_hand, &|p| -p.y),
         Stance::Cling(side) => pick(&on_hand, &|p| -side.sign() * p.x),
         Stance::Lifted => unreachable!(),
     };
@@ -425,13 +419,6 @@ mod tests {
         }
         let seat = contact(&m, &sk, &sit, Stance::Sit);
         assert!(seat.y < at(&sit, "hips").y && seat.y > at(&sit, "leftFoot").y, "seat {seat}");
-
-        let hang = stance_pose(&sk, &base, Stance::Hang);
-        let head = at(&hang, "head");
-        for s in ["left", "right"] {
-            assert!(at(&hang, &format!("{s}Hand")).y > head.y + 0.1, "{s} hand");
-        }
-        assert!(contact(&m, &sk, &hang, Stance::Hang).y > head.y + 0.1);
 
         let left = stance_pose(&sk, &base, Stance::Cling(Side::Left));
         let right = stance_pose(&sk, &base, Stance::Cling(Side::Right));

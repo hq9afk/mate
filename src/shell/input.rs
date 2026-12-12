@@ -121,12 +121,11 @@ impl App {
 
         if let Some((edge, at)) = self.attached {
             let along = match edge {
-                Edge::Bottom | Edge::Top => free.0 + waist.0,
+                Edge::Bottom => free.0 + waist.0,
                 Edge::Left | Edge::Right => free.1 + waist.1,
             };
             let pulled = match edge {
                 Edge::Bottom => cursor.1 < at.1 - UNSNAP,
-                Edge::Top => cursor.1 > at.1 + UNSNAP,
                 Edge::Left => cursor.0 > at.0 + UNSNAP,
                 Edge::Right => cursor.0 < at.0 - UNSNAP,
             };

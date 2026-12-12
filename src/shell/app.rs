@@ -54,7 +54,6 @@ pub const SNAP: f64 = 40.0;
 pub fn edge_stance(edge: Edge) -> Stance {
     match edge {
         Edge::Bottom => Stance::Sit,
-        Edge::Top => Stance::Hang,
         Edge::Left => Stance::Cling(Side::Left),
         Edge::Right => Stance::Cling(Side::Right),
     }
@@ -127,7 +126,7 @@ pub struct App {
     pub behaviour: Behaviour,
 
     pub drag: Option<Drag>,
-    /// The edge she stands, sits, hangs or clings on, and where the pointer was when she attached during a drag.
+    /// The edge she stands, sits or clings on, and where the pointer was when she attached during a drag.
     pub attached: Option<(Edge, (f64, f64))>,
     /// What rounding the surface's origin to whole pixels left out, so slow moves along an edge add up.
     pub carry: (f64, f64),
@@ -301,7 +300,7 @@ impl App {
         let r = self.outline_rect(self.animator.stance());
         let contact = self.px(self.animator.contact());
         let (lo, hi, along) = match edge {
-            Edge::Bottom | Edge::Top => (origin.0 + r.x, origin.0 + r.x + r.w, origin.0 + contact.0),
+            Edge::Bottom => (origin.0 + r.x, origin.0 + r.x + r.w, origin.0 + contact.0),
             Edge::Left | Edge::Right => (origin.1 + r.y, origin.1 + r.y + r.h, origin.1 + contact.1),
         };
         let Some((start, end)) = stretch(&areas, i, edge, along) else { return none };
@@ -317,7 +316,7 @@ impl App {
         let old = pet.origin;
         let mut exact = (old.0 + self.carry.0, old.1 + self.carry.1);
         match edge {
-            Edge::Bottom | Edge::Top => exact.0 += moved,
+            Edge::Bottom => exact.0 += moved,
             Edge::Left | Edge::Right => exact.1 += moved,
         }
         let placed = on_edge(pet.area, edge, self.px(self.animator.contact()), exact);
