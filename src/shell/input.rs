@@ -85,8 +85,15 @@ impl PointerHandler for App {
                     let waist = self.px(self.stances.waist);
                     let offset = (gx - surface_origin.0 - waist.0, gy - surface_origin.1 - waist.1);
                     self.drag = Some(Drag { offset, since: Instant::now(), released: false });
-                    (self.attached, self.carry) = (None, (0.0, 0.0));
-                    self.set_stance(Stance::Lifted, TRANSITION);
+                    self.carry = (0.0, 0.0);
+                    // Seated, she slides along her edge and lifts only once pulled `UNSNAP` up off it.
+                    let seated = self.animator.stance() == Stance::Sit && self.attached.is_some_and(|(e, _)| e == Edge::Bottom);
+                    if seated {
+                        self.attached = Some((Edge::Bottom, (gx, gy)));
+                    } else {
+                        self.attached = None;
+                        self.set_stance(Stance::Lifted, TRANSITION);
+                    }
                     self.animator.act(None);
                     self.face.press();
                 }
@@ -147,7 +154,10 @@ impl App {
 
         let origin = match self.attached {
             Some((edge, _)) => {
-                let contact = self.px(self.stances.contacts[edge_stance(edge).index()]);
+                // Settled in her edge's stance, by her live contact (a sit clip's seat), else by the stance's.
+                let stance = edge_stance(edge);
+                let settled = self.animator.stance() == stance && self.animator.eased() >= 1.0;
+                let contact = self.px(if settled { self.animator.contact() } else { self.stances.contacts[stance.index()] });
                 on_edge(areas[i], edge, contact, free)
             }
             None => free,
