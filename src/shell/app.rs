@@ -202,7 +202,12 @@ impl App {
             return;
         }
         let origin = pet.origin;
-        let local = hyprland::cursor_pos().map(|(x, y)| (x as f64 - origin.0, y as f64 - origin.1)).or(self.pointer_local);
+        // The cursor counts only on her own output.
+        let cursor = hyprland::cursor_pos().map(|(x, y)| (x as f64, y as f64));
+        let local = match cursor {
+            Some((x, y)) => pet.area.contains(x, y).then(|| (x - origin.0, y - origin.1)),
+            None => self.pointer_local,
+        };
         let target = local.map(|l| self.look_point(l));
         self.animator.look_at(target);
 
