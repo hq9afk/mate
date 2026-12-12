@@ -48,6 +48,10 @@ fn main() {
         args.remove(0);
     }
     shell::daemon::init_log(debug);
+    // Before the fork, so the refusal reaches the terminal.
+    if !shell::daemon::lock_instance() {
+        fail("mate is already running");
+    }
     // Before the daemon leaves the working directory.
     let path = std::path::absolute(model_path(args.pop())).unwrap_or_else(|e| fail(&format!("bad model path: {e}")));
     // Before any thread starts, so the fork is sound.

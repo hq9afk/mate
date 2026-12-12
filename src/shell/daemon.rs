@@ -113,6 +113,27 @@ pub fn init_log(debug: bool) {
     }));
 }
 
+/// Holds `mate.lock` for the life of the process, the fork included; false if another mate already holds it.
+pub fn lock_instance() -> bool {
+    let Ok(file) = OpenOptions::new().create(true).truncate(false).write(true).open(state_path("mate.lock")) else {
+        // No state directory: run unguarded rather than not at all.
+        log::warn!("cannot open lock file, skipping the single-instance check");
+        return true;
+    };
+    match file.try_lock() {
+        Ok(()) => {
+            // The lock lives as long as this descriptor.
+            std::mem::forget(file);
+            true
+        }
+        Err(fs::TryLockError::WouldBlock) => false,
+        Err(fs::TryLockError::Error(e)) => {
+            log::warn!("lock: {e}, skipping the single-instance check");
+            true
+        }
+    }
+}
+
 fn redirect(target: libc::c_int, path: &CStr, flags: libc::c_int) {
     // SAFETY: plain fd syscalls on owned descriptors.
     unsafe {

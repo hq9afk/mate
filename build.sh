@@ -46,7 +46,8 @@ cmd_install() {
 
 cmd_restart() {
     pkill -x "$BIN" 2>/dev/null || true
-    sleep 1
+    # The old one holds the instance lock until it exits.
+    while pgrep -x "$BIN" >/dev/null; do sleep 0.1; done
     "$BIN" "$@"
 }
 cmd_run() { cmd_install; cmd_restart "$@"; }
