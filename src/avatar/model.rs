@@ -291,8 +291,10 @@ fn vrm1_expressions(vrm: &serde_json::Value, node_mesh: impl Fn(usize) -> Option
         .collect()
 }
 
-/// Chains of every descendant of each group's roots, one chain per path: a node's first child continues its
-/// chain and each other child starts a new chain hanging from it.
+/**
+Chains of every descendant of each group's roots, one chain per path: a node's first child continues its
+chain and each other child starts a new chain hanging from it.
+*/
 fn vrm0_springs(vrm: &serde_json::Value, children: &[Vec<usize>]) -> Vec<SpringChain> {
     let mut chains = Vec::new();
     let mut seen = std::collections::HashSet::new();

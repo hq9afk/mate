@@ -42,8 +42,10 @@ pub enum Edge {
     Right,
 }
 
-/// Whether `areas[i]`'s `edge` at `along` (`x` for top and bottom, `y` for the sides) is an outer edge of the
-/// desktop there: on the edge, with no other area just past it.
+/**
+Whether `areas[i]`'s `edge` at `along` (`x` for top and bottom, `y` for the sides) is an outer edge of the
+desktop there: on the edge, with no other area just past it.
+*/
 pub fn outer(areas: &[Rect], i: usize, edge: Edge, along: f64) -> bool {
     let a = areas[i];
     let (px, py) = match edge {
@@ -59,8 +61,10 @@ pub fn outer(areas: &[Rect], i: usize, edge: Edge, along: f64) -> bool {
     on && !areas.iter().enumerate().any(|(j, b)| j != i && b.contains(px, py))
 }
 
-/// The outer stretches of `areas[i]`'s `edge`, as `(start, end)` along it, in order: the edge less every part
-/// another area lies just past.
+/**
+The outer stretches of `areas[i]`'s `edge`, as `(start, end)` along it, in order: the edge less every part
+another area lies just past.
+*/
 pub fn stretches(areas: &[Rect], i: usize, edge: Edge) -> Vec<(f64, f64)> {
     let a = areas[i];
     let (lo, hi) = match edge {
@@ -102,8 +106,10 @@ pub fn stretch(areas: &[Rect], i: usize, edge: Edge, along: f64) -> Option<(f64,
     stretches(areas, i, edge).into_iter().find(|&(s, e)| along >= s && along < e)
 }
 
-/// The outer edge of `areas[i]` she attaches to while held, if any is within `reach`: the bottom by her `seat`,
-/// then the sides and top by her `body`'s outline, all in global pixels.
+/**
+The outer edge of `areas[i]` she attaches to while held, if any is within `reach`: the bottom by her `seat`,
+then the sides and top by her `body`'s outline, all in global pixels.
+*/
 pub fn snap(areas: &[Rect], i: usize, seat: (f64, f64), body: Rect, reach: f64) -> Option<Edge> {
     let a = areas[i];
     let (cx, cy) = (body.x + body.w / 2.0, body.y + body.h / 2.0);
@@ -136,8 +142,10 @@ pub fn on_edge(area: Rect, edge: Edge, contact: (f64, f64), origin: (f64, f64)) 
     }
 }
 
-/// Coarse outline of a shape: horizontal bands, each with the left and right extent of the points in it.
-/// Coordinates are normalised to `0..1`, `y` downwards.
+/**
+Coarse outline of a shape: horizontal bands, each with the left and right extent of the points in it.
+Coordinates are normalised to `0..1`, `y` downwards.
+*/
 // ponytail: vertex extents per band; misses gaps narrower than a band (between legs). Rasterise triangles if it matters.
 pub struct Silhouette {
     bands: Vec<Option<(f64, f64)>>,

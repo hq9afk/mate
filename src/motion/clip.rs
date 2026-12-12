@@ -158,8 +158,10 @@ impl Clip {
         self.soles[a] + (self.soles[b] - self.soles[a]) * k
     }
 
-    /// Finds her lowest sole in every frame: the lowest of `feet` (feet and toes), less `drop`, how far the lowest of
-    /// them sits above the soles at rest.
+    /**
+    Finds her lowest sole in every frame: the lowest of `feet` (feet and toes), less `drop`, how far the lowest of
+    them sits above the soles at rest.
+    */
     pub fn measure_soles(&mut self, sk: &Skeleton, feet: &[usize], drop: f32) {
         self.soles = (0..self.frames())
             .map(|f| {
@@ -229,8 +231,10 @@ mod tests {
         let mapped: Vec<Vec3> = pts.iter().map(|&p| m * p + Vec3::splat(0.1)).collect();
         let (axes, err) = fit_axes(&pts, &mapped);
         assert!(err < 1e-6 && axes.m.abs_diff_eq(m, 1e-6), "{axes:?} {err}");
-        // A turn about Unity's X seen through the mapping is the same turn about view-space -X (a reflection keeps
-        // the angle, flips the handedness).
+        /*
+        A turn about Unity's X seen through the mapping is the same turn about view-space -X (a reflection keeps
+        the angle, flips the handedness).
+        */
         let q = Quat::from_rotation_x(0.3);
         let r = axes.turn(q);
         let v = Vec3::new(0.2, 0.5, -0.7);
@@ -250,8 +254,10 @@ mod tests {
         assert!(a.iter().zip(&b).all(|(x, y)| x.abs_diff_eq(*y, 1e-5)));
     }
 
-    /// Draws clip poses from the front and the right side as PGM images into `$MATE_DUMP`, to look at by eye:
-    /// `MATE_DUMP=dir cargo test --release dump_poses -- --ignored`.
+    /**
+    Draws clip poses from the front and the right side as PGM images into `$MATE_DUMP`, to look at by eye:
+    `MATE_DUMP=dir cargo test --release dump_poses -- --ignored`.
+    */
     #[test]
     #[ignore]
     fn dump_poses() {

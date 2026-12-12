@@ -1,17 +1,19 @@
-// Bakes Mate Engine's idle and dragging clips onto a VRM 0.x model, and dumps Unity's humanoid muscle tables.
-// Run in batch mode (see README.md):
-//   <editor> -batchmode -nographics -quit -projectPath <mateengine> -executeMethod BakeClips.Run \
-//     -logFile - -vrm <repo>/asset/keqing.vrm -out <repo>
-// Writes <out>/asset/clips/<clip>.json and <out>/tools/bake_clips/out/humanoid.json.
-//
-// Clip JSON, all in Unity's world space with the model loaded at the origin, unturned:
-//   name, fps, frames, length (seconds)
-//   bones: humanoid bone names (HumanBodyBones) present on the model
-//   tpose_positions, tpose_rotations: each bone's world position and rotation before any clip plays
-//   rotations[frame][bone]: D(parent)^-1 * D(bone), where D(x) = world rotation * T-pose world rotation^-1 and
-//     parent is the nearest humanoid ancestor (identity above the hips): the bone's turn relative to its parent's
-//   hips[frame]: hips world position minus its T-pose world position
-// Quaternions are [x, y, z, w].
+/*
+Bakes Mate Engine's idle and dragging clips onto a VRM 0.x model, and dumps Unity's humanoid muscle tables.
+Run in batch mode (see README.md):
+  <editor> -batchmode -nographics -quit -projectPath <mateengine> -executeMethod BakeClips.Run \
+    -logFile - -vrm <repo>/asset/keqing.vrm -out <repo>
+Writes <out>/asset/clips/<clip>.json and <out>/tools/bake_clips/out/humanoid.json.
+
+Clip JSON, all in Unity's world space with the model loaded at the origin, unturned:
+  name, fps, frames, length (seconds)
+  bones: humanoid bone names (HumanBodyBones) present on the model
+  tpose_positions, tpose_rotations: each bone's world position and rotation before any clip plays
+  rotations[frame][bone]: D(parent)^-1 * D(bone), where D(x) = world rotation * T-pose world rotation^-1 and
+    parent is the nearest humanoid ancestor (identity above the hips): the bone's turn relative to its parent's
+  hips[frame]: hips world position minus its T-pose world position
+Quaternions are [x, y, z, w].
+*/
 
 using System;
 using System.Collections.Generic;
@@ -222,8 +224,10 @@ public static class BakeClips
         return j.ToString();
     }
 
-    /// Unity's muscle model: default ranges and bone mapping for every muscle, this avatar's pre- and post-rotations,
-    /// limit signs, limits and twist settings, and single-muscle probes.
+    /**
+    Unity's muscle model: default ranges and bone mapping for every muscle, this avatar's pre- and post-rotations,
+    limit signs, limits and twist settings, and single-muscle probes.
+    */
     static string Tables(Animator animator, Rig rig)
     {
         var avatar = animator.avatar;
@@ -326,9 +330,11 @@ public static class BakeClips
         return j.ToString();
     }
 
-    /// Just enough JSON writing (Unity's JsonUtility can't write nested arrays), laid out to read in an editor:
-    /// objects and lists one item per line, indented two spaces a level; numbers, vectors, quaternions and lists marked
-    /// inline on one line.
+    /**
+    Just enough JSON writing (Unity's JsonUtility can't write nested arrays), laid out to read in an editor:
+    objects and lists one item per line, indented two spaces a level; numbers, vectors, quaternions and lists marked
+    inline on one line.
+    */
     sealed class Json
     {
         readonly StringBuilder sb = new();
@@ -336,8 +342,10 @@ public static class BakeClips
         readonly Stack<(bool items, bool inline)> open = new();
         bool afterKey;
 
-        /// Before any key or value: the separator and, in a multi-line container, a new indented line; nothing for a
-        /// key's value.
+        /**
+        Before any key or value: the separator and, in a multi-line container, a new indented line; nothing for a
+        key's value.
+        */
         void Begin()
         {
             if (afterKey) { afterKey = false; return; }

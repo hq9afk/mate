@@ -54,8 +54,10 @@ impl PointerHandler for App {
             let Some(current) = self.which(&event.surface) else { continue };
             let surface_origin = if current { &self.pet } else { &self.grab }.as_ref().map_or((0.0, 0.0), |p| p.origin);
             let (lx, ly) = event.position;
-            // The surface moves under the pointer, so drags use global positions: Hyprland's when it can tell,
-            // else the event's surface-local position plus that surface's origin.
+            /*
+            The surface moves under the pointer, so drags use global positions: Hyprland's when it can tell,
+            else the event's surface-local position plus that surface's origin.
+            */
             let global = || {
                 hyprland::cursor_pos()
                     .map(|(x, y)| (x as f64, y as f64))
@@ -103,8 +105,10 @@ impl PointerHandler for App {
 }
 
 impl App {
-    /// She is held and the pointer is at global `cursor`: follow it, attaching to an edge she is brought close to
-    /// and leaving it when pulled away.
+    /**
+    She is held and the pointer is at global `cursor`: follow it, attaching to an edge she is brought close to
+    and leaving it when pulled away.
+    */
     fn drag_to(&mut self, qh: &QueueHandle<Self>, cursor: (f64, f64)) {
         let Some(drag) = &self.drag else { return };
         let (off, held) = (drag.offset, drag.since.elapsed());
@@ -152,8 +156,10 @@ impl App {
         self.move_to(qh, cursor, origin);
     }
 
-    /// Let go: on an edge she stays; with her feet near a bottom edge she stands on it; anywhere else she stands
-    /// where she is. Her behaviour starts over from there.
+    /**
+    Let go: on an edge she stays; with her feet near a bottom edge she stands on it; anywhere else she stands
+    where she is. Her behaviour starts over from there.
+    */
     pub fn release(&mut self, qh: &QueueHandle<Self>) {
         self.drag = None;
         self.grab = None;

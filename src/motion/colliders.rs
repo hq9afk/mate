@@ -49,7 +49,7 @@ pub fn closest(a: Vec3, b: Vec3, p: Vec3) -> Vec3 {
     if len == 0.0 { a } else { a + ab * ((p - a).dot(ab) / len).clamp(0.0, 1.0) }
 }
 
-/// The closest points of segments `p1..q1` and `p2..q2`, one on each (Ericson, Real-Time Collision Detection 5.1.9).
+/// Closest points of segments `p1..q1` and `p2..q2` (Ericson, Real-Time Collision Detection 5.1.9).
 pub fn closest_between(p1: Vec3, q1: Vec3, p2: Vec3, q2: Vec3) -> (Vec3, Vec3) {
     let (d1, d2, r) = (q1 - p1, q2 - p2, p1 - p2);
     let (a, e, f) = (d1.length_squared(), d2.length_squared(), d2.dot(r));
@@ -83,9 +83,11 @@ pub fn anchor_bone(sk: &Skeleton, root: usize) -> Option<usize> {
     Some(n)
 }
 
-/// Colliders built from her body, since VRM files often have none or exporter-specific ones: a sphere for the
-/// head and capsules along the torso, arms and legs, sized from the vertices each bone moves in `base`, then
-/// shrunk so no spring joint starts inside one in the T-pose.
+/**
+Colliders built from her body, since VRM files often have none or exporter-specific ones: a sphere for the
+head and capsules along the torso, arms and legs, sized from the vertices each bone moves in `base`, then
+shrunk so no spring joint starts inside one in the T-pose.
+*/
 pub fn build(model: &Model, sk: &Skeleton, base: &Pose) -> Vec<Collider> {
     let world = sk.world(base);
     let points = skin_vertices(model, &sk.joint_matrices(base), None);

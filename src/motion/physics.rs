@@ -15,14 +15,17 @@ const MAX_STEPS: u32 = 6;
 const TELEPORT: f32 = 0.3;
 /// VRM 0.x tail length past a leaf joint, in metres.
 const VIRTUAL_TAIL: f32 = 0.07;
-/// A step that moves no tail further than this relative to its joint, in metres, counts as at rest. Above the
-/// idle sway from breathing (about 0.7 mm per step), so idle frames stay at 30 per second.
+/**
+A step that moves no tail further than this relative to its joint, in metres, counts as at rest. Above the
+idle sway from breathing (about 0.7 mm per step), so idle frames stay at 30 per second.
+*/
 const MOVING: f32 = 1e-3;
-/// Gravity for joints whose file sets none (all of `keqing.vrm`'s), so a sleeve droops from a raised arm. In the
-/// file's units (added per second like stiffness): equal to her stiffness of 1, cloth held level sags 45°, which
-/// the cone stops at 30°. Calibration knob: raise it for heavier cloth.
+/**
+`gravity` for arm-carried joints the file gives none (all of `keqing.vrm`'s), so sleeves droop.
+Equal to her `stiffness` of 1, level cloth sags 45°, capped by `CONE`. Tuning knob: raise for heavier cloth.
+*/
 const GRAVITY: Vec3 = Vec3::new(0.0, -1.0, 0.0);
-/// Chains hanging from these bones follow them every step (sleeves); others keep their standing world direction.
+/// Chains hanging from these bones get an `anchor` and follow them every step (sleeves).
 const CARRIED_BY: [&str; 8] =
     ["leftShoulder", "leftUpperArm", "leftLowerArm", "leftHand", "rightShoulder", "rightUpperArm", "rightLowerArm", "rightHand"];
 
@@ -37,13 +40,16 @@ enum Parent {
 #[derive(Clone)]
 struct Joint {
     node: usize,
-    /// The humanoid bone that carries its base every step: the one its chain hangs from, for a chain hanging from
-    /// an arm (`CARRIED_BY`) or a joint embedded in a limb (its tail inside a collider other than that bone's in
-    /// the T-pose, as arm twist bones are). Free cloth has none and keeps hanging the way it does standing.
+    /**
+    The bone its chain hangs from, carrying `base` every step: set for chains on an arm (`CARRIED_BY`) and joints
+    embedded in a limb (arm twist bones). Free cloth has none.
+    */
     anchor: Option<usize>,
     parent: Option<Parent>,
-    /// Chain roots are pulled towards their base-pose world direction, other joints towards their rest relative
-    /// to their parent.
+    /**
+    Chain roots are pulled towards their base-pose world direction, other joints towards their rest relative
+    to their parent.
+    */
     anchored: bool,
     /// From the parent joint, in the parent's world rotation (for `Parent::Joint`).
     offset: Vec3,
@@ -52,14 +58,16 @@ struct Joint {
     length: f32,
     /// World rotation relative to the parent's in the base pose.
     rest_relative: Quat,
-    /// World rotation in the base pose; relative to the anchor's world rotation for a joint with one.
+    /// World rotation in the base pose, relative to the `anchor`'s if there is one.
     base: Quat,
     stiffness: f32,
     drag: f32,
     radius: f32,
     gravity: Vec3,
-    /// Indices into `Physics::colliders` this joint starts inside, so ignores: those on the bone its chain hangs
-    /// from, and any its tail is inside in the T-pose (an arm twist bone's tail runs down the forearm).
+    /**
+    Indices into `Physics::colliders` this joint starts inside, so ignores: those on the bone its chain hangs
+    from, and any its tail is inside in the T-pose (an arm twist bone's tail runs down the forearm).
+    */
     ignore: Vec<usize>,
     tail: Vec3,
     prev_tail: Vec3,
@@ -68,14 +76,16 @@ struct Joint {
 }
 
 impl Joint {
-    /// World rotation of the base in `world`, carried by the anchor for a joint with one.
+    /// `base` as a world rotation in `world`.
     fn base_in(&self, world: &World) -> Quat {
         self.anchor.map_or(self.base, |a| world.rotations[a] * self.base)
     }
 }
 
-/// VRM spring bones (the UniVRM 0.x algorithm) in view space that moves with her surface, with chain roots
-/// anchored to the base pose, a cone limit and body colliders.
+/**
+VRM spring bones (the UniVRM 0.x algorithm) in view space that moves with her surface, with chain roots
+anchored to the base pose, a cone limit and body colliders.
+*/
 #[derive(Clone)]
 pub struct Physics {
     joints: Vec<Joint>,
@@ -145,7 +155,7 @@ impl Physics {
         Physics { joints, colliders, time: 0.0, pending: Vec3::ZERO, moved: 0.0, cone: CONE.to_radians() }
     }
 
-    /// Every joint's base-pose rotation (`Joint::base`), which anchoring, the cone and `leaning` measure from.
+    /// Every joint's `Joint::base`.
     pub fn bases(&self) -> Vec<Quat> {
         self.joints.iter().map(|j| j.base).collect()
     }
@@ -157,9 +167,10 @@ impl Physics {
         }
     }
 
-    /// The bases for a stance whose base pose has world `world`: the standing bases (carried along by their arm
-    /// for anchored joints), settled for 2 s against the colliders with no cone, so the skirt comes to rest over
-    /// seated thighs and sleeves droop from raised arms.
+    /**
+    The bases for a stance with base pose `world`: the current ones settled 2 s against the colliders with no
+    `cone`, so the skirt rests on seated thighs and sleeves droop from raised arms.
+    */
     pub fn stance_bases(&self, world: &World) -> Vec<Quat> {
         let mut p = self.clone();
         p.cone = std::f32::consts::PI;
@@ -202,9 +213,10 @@ impl Physics {
         self.moved > MOVING
     }
 
-    /// World rotations that turn every joint as far towards `toward` as its cone allows, from its base-pose
-    /// direction in `world` (the pose they go into, which carries anchored joints): the furthest the physics can
-    /// carry each joint along that direction. `Vec3::ZERO` gives the base.
+    /**
+    World rotations turning every joint as far towards `toward` as `CONE` allows from its base in `world`, the
+    pose they go into. `Vec3::ZERO` gives the base.
+    */
     pub fn leaning<'a>(&'a self, toward: Vec3, world: &'a World) -> impl Iterator<Item = (usize, Quat)> + 'a {
         self.joints.iter().map(move |j| {
             let base = j.base_in(world);
@@ -256,23 +268,23 @@ impl Physics {
                 let axis = base_dir.cross(dir).try_normalize().unwrap_or_else(|| base_dir.any_orthonormal_vector());
                 next = position + Quat::from_axis_angle(axis, cone) * base_dir * j.length;
             }
-            // After the cone, so a limb swinging into the hair pushes it past its cone rather than through. The whole
-            // segment is tested, not just the tail, so a thigh can't pass between joint and tail; two passes, so a
-            // push out of one collider into its neighbour is resolved.
+            /*
+            After the `cone`, so limbs push cloth past it instead of through. The whole segment is tested, so a
+            thigh can't slip between joint and tail; a second pass fixes pushes into a neighbouring collider.
+            */
             for _ in 0..2 {
                 for (ci, (c, &(a, b))) in self.colliders.iter().zip(&ends).enumerate() {
                     if j.ignore.contains(&ci) {
                         continue;
                     }
                     if let Some((s, q, _)) = overlap(position, next, c.radius + j.radius, a, b) {
-                        // Turn the segment about the joint so its nearest point clears the collider.
+                        // Turn the segment about the joint until its nearest point clears.
                         let pushed = q + (s - q).normalize_or(base_dir) * (c.radius + j.radius);
                         next = position + (pushed - position).normalize_or(rest_dir) * j.length;
                     }
                 }
             }
-            // Caught between two colliders (a skirt panel between the thighs), the pushes alternate every step:
-            // stay put instead, unless that sinks deeper.
+            // Caught between two colliders, pushes alternate every step: keep the old tail if it sinks less.
             let held = position + (j.tail - position).normalize_or(rest_dir) * j.length;
             let sink = |tail| sink(&self.colliders, &ends, &j.ignore, j.radius, position, tail);
             let sunk = sink(next);
@@ -291,10 +303,10 @@ impl Physics {
     }
 }
 
-/// Where segment `position..tail` sinks into a capsule of hit radius `r` around `a..b`, if it does and turning the
-/// segment about `position` can get it out: the segment's nearest point, the capsule axis's, and the depth.
-/// Nearest at the joint, it tests the tail alone, as UniVRM does; a joint itself inside the capsule (a back
-/// ornament on the spine as the chest bends over it) can't be helped and isn't reported.
+/**
+Where segment `position..tail` sinks into capsule `a..b` of hit radius `r`: nearest points and depth. `None`
+when the joint itself is inside, since turning can't fix that. Nearest at the joint, the tail alone is tested.
+*/
 fn overlap(position: Vec3, tail: Vec3, r: f32, a: Vec3, b: Vec3) -> Option<(Vec3, Vec3, f32)> {
     if position.distance_squared(closest(a, b, position)) < r * r {
         return None;
@@ -307,8 +319,7 @@ fn overlap(position: Vec3, tail: Vec3, r: f32, a: Vec3, b: Vec3) -> Option<(Vec3
     (d < r).then_some((s, q, r - d))
 }
 
-/// How deep segment `position..tail`, of hit radius `radius`, sinks at worst into the colliders (with view-space
-/// `ends`) it doesn't `ignore`, as far as turning it could help (`overlap`).
+/// Deepest `overlap` of segment `position..tail` with the colliders it doesn't `ignore`.
 fn sink(colliders: &[Collider], ends: &[(Vec3, Vec3)], ignore: &[usize], radius: f32, position: Vec3, tail: Vec3) -> f32 {
     colliders
         .iter()
@@ -325,7 +336,7 @@ mod tests {
     use super::*;
     use crate::{motion::animation::base_pose, motion::colliders, avatar::model::keqing};
 
-    /// Most a segment may sink into a collider: two passes don't always clear neighbouring colliders at once.
+    /// Most a segment may sink, since two passes don't always clear neighbouring colliders.
     const SINK: f32 = 0.01;
 
     fn setup() -> (Model, Skeleton, Pose, Physics) {
@@ -341,14 +352,13 @@ mod tests {
         ph.joints.iter().map(|j| j.tail).collect()
     }
 
-    /// How far any segment sinks into a collider it doesn't ignore, at worst, in metres, measured as `substep`
-    /// pushes (from the joint, the tail).
+    /// Deepest `sink` of any joint, in metres.
     fn sinking(ph: &Physics, world: &World) -> f32 {
         let ends: Vec<_> = ph.colliders.iter().map(|c| c.ends(world)).collect();
         ph.joints.iter().map(|j| sink(&ph.colliders, &ends, &j.ignore, j.radius, j.position, j.tail)).fold(0.0, f32::max)
     }
 
-    /// Every joint within its cone, unless a collider pushed it out.
+    /// Every joint within `CONE`, unless touching a collider.
     fn assert_in_cones(ph: &Physics, world: &World) {
         let ends: Vec<_> = ph.colliders.iter().map(|c| c.ends(world)).collect();
         for j in &ph.joints {
@@ -383,7 +393,7 @@ mod tests {
         for clip in clips.idles.iter().chain(&clips.dragging) {
             let mut ph = ph0.clone();
             let mut worst = 0.0f32;
-            // Twice through at 60 Hz, from the standing rest: the jump into the first frame is not her fault.
+            // Twice through at 60 Hz, skipping the first second's jump from the standing rest.
             for f in 0..(clip.length * 120.0) as usize {
                 let world = sk.world(&clip.sample(f as f32 / 60.0));
                 ph.step(STEP, &world);
@@ -393,8 +403,7 @@ mod tests {
             }
             all.push(worst);
         }
-        // Cloth caught between two limbs (the back ornament between the arm and thigh, a sleeve pressed on the thigh
-        // by its own arm) can't clear both, and is squeezed for a few frames; all of it sank up to 8 cm before.
+        // Cloth caught between two limbs can't clear both and sinks a few frames; up to 8 cm before step 9.
         assert!(all.iter().all(|&w| w < 0.04), "{all:?}");
     }
 

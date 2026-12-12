@@ -64,8 +64,10 @@ fn look(yaw: f32, pitch: f32) -> Quat {
     Quat::from_rotation_y(yaw.to_radians()) * Quat::from_rotation_x(-pitch.to_radians())
 }
 
-/// `base` plus breathing and sway (each in `-1..=1`) and head and eye angles in degrees. `planted` (0 to 1) is how
-/// much the legs counter the hip sway, which keeps standing feet still.
+/**
+`base` plus breathing and sway (each in `-1..=1`) and head and eye angles in degrees. `planted` (0 to 1) is how
+much the legs counter the hip sway, which keeps standing feet still.
+*/
 fn compose(sk: &Skeleton, base: &Pose, breath: f32, sway: f32, head: Vec2, eyes: Vec2, planted: f32) -> Pose {
     let mut p = base.clone();
     let mut turn = |bone: &str, q: Quat| {
@@ -110,10 +112,12 @@ fn sway_extremes(stance: Stance, moving: bool) -> Vec<(Vec2, Vec2)> {
 /// Cycle phases whose poses bound a walking cycle: each limb at either end and in the middle.
 const CYCLE_EXTREMES: [f32; 4] = [0.0, 0.25 * TAU, 0.5 * TAU, 0.75 * TAU];
 
-/// Every pose the animator and physics can reach in `stance` at their limits: each animation extreme (and sway
-/// extreme while lifted, and cycle extreme while walking) with spring joints at rest, then with every
-/// joint leaning as far as the physics allows along each of `leans`. With no `leans`, the sway stays at rest too.
-/// `base` is the stance's base pose and `physics` is based on it; `waist` is the sway's pivot.
+/**
+Every pose the animator and physics can reach in `stance` at their limits: each animation extreme (and sway
+extreme while lifted, and cycle extreme while walking) with spring joints at rest, then with every
+joint leaning as far as the physics allows along each of `leans`. With no `leans`, the sway stays at rest too.
+`base` is the stance's base pose and `physics` is based on it; `waist` is the sway's pivot.
+*/
 #[allow(clippy::too_many_arguments)]
 pub fn extreme_poses(
     sk: &Skeleton,
@@ -157,9 +161,11 @@ pub fn extreme_poses(
     poses
 }
 
-/// Calls `visit` with the view-space vertices of every extreme pose of `stance`, and of every expression at full
-/// weight, one pose at a time so the points of hundreds of poses are never held together. With no `leans`, spring
-/// joints and the sway stay at rest.
+/**
+Calls `visit` with the view-space vertices of every extreme pose of `stance`, and of every expression at full
+weight, one pose at a time so the points of hundreds of poses are never held together. With no `leans`, spring
+joints and the sway stay at rest.
+*/
 #[allow(clippy::too_many_arguments)]
 pub fn visit_reach(
     model: &Model,
@@ -176,8 +182,10 @@ pub fn visit_reach(
     for p in &poses {
         visit(&skin_vertices(model, &sk.joint_matrices(p), None));
     }
-    // Expressions move only vertices of the face, which spring joints don't move: check the extremes at rest,
-    // and only the vertices an expression moves.
+    /*
+    Expressions move only vertices of the face, which spring joints don't move: check the extremes at rest,
+    and only the vertices an expression moves.
+    */
     let untilted: Vec<_> = poses.iter().step_by(leans.len() + 1).map(|p| sk.joint_matrices(p)).collect();
     for e in &model.expressions {
         let w = morph_weights(model.meshes.len(), [(e, 1.0)]);
@@ -191,8 +199,10 @@ pub fn visit_reach(
     }
 }
 
-/// A clip's pose with head and eyes at each look-at limit, each with spring joints at rest and leaning along each of
-/// `LEANS`: breathing and sway are left out, as the frame's padding covers them.
+/**
+A clip's pose with head and eyes at each look-at limit, each with spring joints at rest and leaning along each of
+`LEANS`: breathing and sway are left out, as the frame's padding covers them.
+*/
 fn clip_extremes(sk: &Skeleton, clip: &Pose, physics: &Physics, stance: Stance) -> Vec<Pose> {
     let planted = if stance.planted() { 1.0 } else { 0.0 };
     let mut poses = Vec::new();
@@ -247,9 +257,11 @@ pub struct Stances {
 }
 
 impl Stances {
-    /// Frames every stance, with outlines of `bands` bands. `physics` must be based on the standing `base`. Held,
-    /// she takes the dragging clip's pose if there is one; standing, her frame covers the idle actions too, whose
-    /// soles this measures.
+    /**
+    Frames every stance, with outlines of `bands` bands. `physics` must be based on the standing `base`. Held,
+    she takes the dragging clip's pose if there is one; standing, her frame covers the idle actions too, whose
+    soles this measures.
+    */
     pub fn build(model: &Model, sk: &Skeleton, base: &Pose, physics: &Physics, mut clips: Clips, bands: usize) -> Stances {
         let mut poses: Vec<Pose> = Stance::ALL.iter().map(|&s| stance_pose(sk, base, s)).collect();
         if let Some(d) = &clips.dragging {
@@ -259,8 +271,10 @@ impl Stances {
         let soles = contact(model, sk, base, Stance::Stand).y;
         clips.measure_soles(sk, soles);
         let gait = Gait::new(sk, base, soles);
-        // One stance after another: threads would be faster, but their allocator arenas keep about 30 MB of the
-        // freed skinning buffers for good.
+        /*
+        One stance after another: threads would be faster, but their allocator arenas keep about 30 MB of the
+        freed skinning buffers for good.
+        */
         let built: Vec<_> = Stance::ALL
             .iter()
             .zip(&poses)
@@ -339,8 +353,10 @@ pub struct Animator {
     gait: Gait,
     waist: Vec3,
     stance: Stance,
-    /// The base pose, physics bases and contact a transition starts from, with how planted, how lifted and how
-    /// much in her cycle she was.
+    /**
+    The base pose, physics bases and contact a transition starts from, with how planted, how lifted and how
+    much in her cycle she was.
+    */
     from: Pose,
     from_bases: Vec<Quat>,
     from_contact: Vec3,
@@ -456,8 +472,10 @@ impl Animator {
         smoothstep(self.progress)
     }
 
-    /// Plays idle action `clip` (an index into `Clips::idles`), fading it in over `ACTION_FADE`, or fades out the one
-    /// playing for `None`.
+    /**
+    Plays idle action `clip` (an index into `Clips::idles`), fading it in over `ACTION_FADE`, or fades out the one
+    playing for `None`.
+    */
     pub fn act(&mut self, clip: Option<usize>) {
         match (clip, &mut self.action) {
             (Some(c), Some(a)) if a.clip == c => a.on = true,
@@ -479,8 +497,10 @@ impl Animator {
         self.action.is_some()
     }
 
-    /// How much of her pose is a clip, 0 to 1: the idle action's weight, or how lifted she is when held plays the
-    /// dragging loop.
+    /**
+    How much of her pose is a clip, 0 to 1: the idle action's weight, or how lifted she is when held plays the
+    dragging loop.
+    */
     fn mocap(&self, share: Vec3) -> f32 {
         let lifted = if self.clips.dragging.is_some() { share.y } else { 0.0 };
         self.playing().map_or(0.0, |(_, _, w)| w).max(lifted)
@@ -513,8 +533,10 @@ impl Animator {
         self.from_share.lerp(Self::share_of(self.stance), self.eased())
     }
 
-    /// The view-space point that meets her edge now, eased from the last stance's during a transition. An idle
-    /// action moves her soles, so its own sole height is eased in with it.
+    /**
+    The view-space point that meets her edge now, eased from the last stance's during a transition. An idle
+    action moves her soles, so its own sole height is eased in with it.
+    */
     pub fn contact(&self) -> Vec3 {
         let mut c = self.from_contact.lerp(self.contacts[self.stance.index()], self.eased());
         if let Some((clip, t, w)) = self.playing() {
@@ -544,9 +566,11 @@ impl Animator {
         self.eyes_target = (total - self.head_target).clamp(Vec2::splat(-EYE_LIMIT), Vec2::splat(EYE_LIMIT));
     }
 
-    /// Advances `dt` seconds: eases head and eyes, runs the transition, and sways with her surface moving at
-    /// `velocity` logical pixels per second. `moved` is how far, in metres, she walked, which advances
-    /// her cycle.
+    /**
+    Advances `dt` seconds: eases head and eyes, runs the transition, and sways with her surface moving at
+    `velocity` logical pixels per second. `moved` is how far, in metres, she walked, which advances
+    her cycle.
+    */
     pub fn update(&mut self, dt: f32, velocity: Vec2, moved: f32) {
         let k = 1.0 - (-EASE_RATE * dt).exp();
         self.head += (self.head_target - self.head) * k;
@@ -667,9 +691,11 @@ mod tests {
         assert!(((hi.x - lo.x) / (hi.y - lo.y) * 500.0 - 314.0).abs() < 2.0, "{lo} {hi}");
     }
 
-    /// Steps `a` and `physics` for `frames` at 60 Hz from time `t0`, dragging the surface along `drag` (metres per
-    /// frame, `y` up) for the first half while walking at `WALK`, and checks every `check`th frame's vertices against `lo..hi`, with `z`
-    /// allowed `z_slack` past it: depth only has to stay within the projection's 0.1 m of extra depth.
+    /**
+    Steps `a` and `physics` for `frames` at 60 Hz from time `t0`, dragging the surface along `drag` (metres per
+    frame, `y` up) for the first half while walking at `WALK`, and checks every `check`th frame's vertices against `lo..hi`, with `z`
+    allowed `z_slack` past it: depth only has to stay within the projection's 0.1 m of extra depth.
+    */
     #[allow(clippy::too_many_arguments)]
     fn run_inside(
         m: &Model,

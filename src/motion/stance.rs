@@ -97,8 +97,10 @@ struct Aim<'a> {
 }
 
 impl Aim<'_> {
-    /// Turns `bone` so it points at `child` along view-space `dir`, under a parent turned by `parent`; returns
-    /// the bone's own turn, which its children are under.
+    /**
+    Turns `bone` so it points at `child` along view-space `dir`, under a parent turned by `parent`; returns
+    the bone's own turn, which its children are under.
+    */
     fn aim(&self, pose: &mut Pose, bone: usize, child: usize, parent: Quat, dir: Vec3) -> Quat {
         let along = (self.sk.position(&self.rest, child) - self.sk.position(&self.rest, bone)).normalize();
         let q = Quat::from_rotation_arc(along, (parent.inverse() * dir).normalize());
@@ -192,8 +194,10 @@ fn under(sk: &Skeleton, mut node: usize, ancestor: usize) -> bool {
     }
 }
 
-/// The view-space point of `pose` that meets the edge in `stance`: soles for `Stand`, seat for `Sit`, the top of
-/// the hands for `Hang`, the outer hand for `Cling`, and the waist the pointer holds for `Lifted`.
+/**
+The view-space point of `pose` that meets the edge in `stance`: soles for `Stand`, seat for `Sit`, the top of
+the hands for `Hang`, the outer hand for `Cling`, and the waist the pointer holds for `Lifted`.
+*/
 pub fn contact(model: &Model, sk: &Skeleton, pose: &Pose, stance: Stance) -> Vec3 {
     if stance == Stance::Lifted {
         return sk.bone("spine").map_or(Vec3::ZERO, |s| sk.position(pose, s));
@@ -266,15 +270,19 @@ impl Gait {
         Gait { leg, legs, arms }
     }
 
-    /// How far, in metres, her surface moves per full walking cycle: with this, planted feet keep still against
-    /// the edge. Each foot moves back twice its reach during its half of the cycle, seen turned away by the yaw.
+    /**
+    How far, in metres, her surface moves per full walking cycle: with this, planted feet keep still against
+    the edge. Each foot moves back twice its reach during its half of the cycle, seen turned away by the yaw.
+    */
     pub fn stride(&self) -> f32 {
         4.0 * self.leg * WALK_THIGH.to_radians().sin() * WALK_YAW.to_radians().sin()
     }
 }
 
-/// Adds the moving part of `stance` at cycle `phase` (radians), scaled by `amount` (0 to 1): stepping legs and
-/// swinging arms for `Walk`. Turns are in her own, turned, frame.
+/**
+Adds the moving part of `stance` at cycle `phase` (radians), scaled by `amount` (0 to 1): stepping legs and
+swinging arms for `Walk`. Turns are in her own, turned, frame.
+*/
 pub fn cycle(pose: &mut Pose, stance: Stance, phase: f32, amount: f32, gait: &Gait) {
     if amount < 1e-4 {
         return;
@@ -302,8 +310,10 @@ pub fn cycle(pose: &mut Pose, stance: Stance, phase: f32, amount: f32, gait: &Ga
     }
 }
 
-/// Sway while held, after Mate Engine's `AvatarSwayController`: velocity leans the body about the waist through
-/// an underdamped spring, and arms and legs lag the other way.
+/**
+Sway while held, after Mate Engine's `AvatarSwayController`: velocity leans the body about the waist through
+an underdamped spring, and arms and legs lag the other way.
+*/
 #[derive(Debug, Clone, Default)]
 pub struct Sway {
     /// Side lean (about `Z`) and forward lean (about `X`), in degrees, and their rates.
@@ -331,8 +341,10 @@ const FADE_OUT: f32 = 16.0;
 const SUBSTEP: f32 = 1.0 / 120.0;
 
 impl Sway {
-    /// Advances by `dt` seconds with the surface moving at `velocity` logical pixels per second (`y` down).
-    /// `active` while she is held.
+    /**
+    Advances by `dt` seconds with the surface moving at `velocity` logical pixels per second (`y` down).
+    `active` while she is held.
+    */
     pub fn update(&mut self, dt: f32, velocity: Vec2, active: bool) {
         let n = (dt / SUBSTEP).ceil().max(1.0) as u32;
         let h = dt / n as f32;

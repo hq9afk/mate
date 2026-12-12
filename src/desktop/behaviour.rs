@@ -1,5 +1,7 @@
-//! What she does by herself when not held: on a bottom edge she idles, walks, sits and plays idle actions; in mid-air
-//! she idles and plays idle actions; on any other edge she holds on and idles. The pointer over her pauses it all.
+/*!
+What she does by herself when not held: on a bottom edge she idles, walks, sits and plays idle actions; in mid-air
+she idles and plays idle actions; on any other edge she holds on and idles. The pointer over her pauses it all.
+*/
 
 use crate::{
     motion::animation::{ACTION_FADE, TRANSITION},
@@ -102,8 +104,10 @@ impl Behaviour {
         lo + random(&mut self.rng) * (hi - lo)
     }
 
-    /// Starts over from `stance`, which something else put her in: sitting stays seated for a while, anything
-    /// else idles.
+    /**
+    Starts over from `stance`, which something else put her in: sitting stays seated for a while, anything
+    else idles.
+    */
     pub fn reset(&mut self, stance: Stance) {
         self.state = if stance == Stance::Sit {
             State::Sit(self.t + self.between(SIT_FOR))
@@ -122,8 +126,10 @@ impl Behaviour {
         let rest = rest(ctx.edge);
         self.paused = ctx.hovered;
         if ctx.hovered {
-            // Stop where she is; a walk ramps up again when she carries on.
-            // An idle action fades out and carries on after.
+            /*
+            Stop where she is; a walk ramps up again when she carries on.
+            An idle action fades out and carries on after.
+            */
             return match &mut self.state {
                 State::Sit(_) => still(Stance::Sit),
                 State::Move { since, .. } => {
@@ -152,8 +158,10 @@ impl Behaviour {
                 let speed = WALK_SPEED * self.ppm;
                 let room = (if dir < 0.0 { ctx.room.0 } else { ctx.room.1 } - EDGE_MARGIN).max(0.0);
                 let left = left.min(room);
-                // Speeds up over a transition, and slows to a stop over the distance a transition covers at half
-                // speed, as a constant deceleration does.
+                /*
+                Speeds up over a transition, and slows to a stop over the distance a transition covers at half
+                speed, as a constant deceleration does.
+                */
                 let start = ((t - since) / TRANSITION).min(1.0) as f64;
                 let stop = (left / (speed * TRANSITION as f64 / 2.0)).sqrt().min(1.0);
                 let d = (speed * start.min(stop) * dt as f64).min(left);
@@ -168,8 +176,10 @@ impl Behaviour {
         }
     }
 
-    /// Idling is over: on a bottom edge walk, play an idle action or sit; in mid-air play an idle action; on any
-    /// other edge keep holding on.
+    /**
+    Idling is over: on a bottom edge walk, play an idle action or sit; in mid-air play an idle action; on any
+    other edge keep holding on.
+    */
     fn choose(&mut self, ctx: &Ctx) -> Step {
         let t = self.t;
         let r = random(&mut self.rng);

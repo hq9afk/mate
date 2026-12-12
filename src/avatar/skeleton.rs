@@ -4,10 +4,12 @@ use glam::{Affine3A, Mat4, Quat, Vec3};
 
 use crate::avatar::model::{Joint, Mesh, Model, Node};
 
-/// Bone rotations for one frame.
-///
-/// Rotations are given in view space (the model turned to face `+Z`, `X` to the viewer's right, `Y` up) and
-/// are relative: each one turns its bone, and everything below it, about the bone's joint.
+/**
+Bone rotations for one frame.
+
+Rotations are given in view space (the model turned to face `+Z`, `X` to the viewer's right, `Y` up) and
+are relative: each one turns its bone, and everything below it, about the bone's joint.
+*/
 #[derive(Debug, Clone, Default)]
 pub struct Pose {
     rotations: HashMap<usize, Quat>,
@@ -38,8 +40,10 @@ impl Pose {
         self.root = Affine3A::from_translation(pivot) * Affine3A::from_quat(q) * Affine3A::from_translation(-pivot) * self.root;
     }
 
-    /// `a` at `t = 0` to `b` at `t = 1`. A node one pose leaves alone is at identity there; a world override only
-    /// one pose sets is kept as it is.
+    /**
+    `a` at `t = 0` to `b` at `t = 1`. A node one pose leaves alone is at identity there; a world override only
+    one pose sets is kept as it is.
+    */
     pub fn blend(a: &Pose, b: &Pose, t: f32) -> Pose {
         let mut rotations = HashMap::new();
         for &n in a.rotations.keys().chain(b.rotations.keys()) {

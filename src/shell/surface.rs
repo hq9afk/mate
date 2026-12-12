@@ -67,8 +67,10 @@ impl App {
         let size = self.pending_frame.map_or(self.size, |f| self.size_of(f));
         let surface = create_layer(&self.compositor, &self.layer_shell, qh, &output, size, scale);
         let mut pet = PetSurface {
-            // SAFETY: `surface` lives in the same `PetSurface`, which drops `target` first, and the display lives
-            // for the whole program.
+            /*
+            SAFETY: `surface` lives in the same `PetSurface`, which drops `target` first, and the display lives
+            for the whole program.
+            */
             target: unsafe {
                 self.renderer.create_target(WaylandHandles { display: self.display, surface: surface_ptr(surface.wl_surface()) })
             },
@@ -87,8 +89,10 @@ impl App {
         pet
     }
 
-    /// The part of her that must stay on her output, in surface-local pixels: her outline, cut at the seat while
-    /// she is held so she can be lowered onto a bottom edge.
+    /**
+    The part of her that must stay on her output, in surface-local pixels: her outline, cut at the seat while
+    she is held so she can be lowered onto a bottom edge.
+    */
     fn kept_inside(&self) -> Rect {
         let stance = self.animator.stance();
         let mut r = self.outline_rect(stance);
@@ -98,8 +102,10 @@ impl App {
         r
     }
 
-    /// Moves her so her top-left is at global `origin`, onto the output under `cursor`. Unless she is on an edge,
-    /// her outline is kept inside that output; the surface itself may stick out past it.
+    /**
+    Moves her so her top-left is at global `origin`, onto the output under `cursor`. Unless she is on an edge,
+    her outline is kept inside that output; the surface itself may stick out past it.
+    */
     pub fn move_to(&mut self, qh: &QueueHandle<Self>, cursor: (f64, f64), origin: (f64, f64)) {
         let outputs = output_areas(&self.output_state);
         let areas: Vec<Rect> = outputs.iter().map(|(_, a)| *a).collect();
@@ -126,8 +132,10 @@ impl App {
         self.surface_moved((new.0 - old.0, new.1 - old.1));
     }
 
-    /// Recreates her on another output. During a drag the old surface stays mapped, invisible and click-through,
-    /// because the pointer grab belongs to it until the button is released.
+    /**
+    Recreates her on another output. During a drag the old surface stays mapped, invisible and click-through,
+    because the pointer grab belongs to it until the button is released.
+    */
     fn switch_output(&mut self, qh: &QueueHandle<Self>, output: wl_output::WlOutput, area: Rect, origin: (f64, f64)) {
         let new = self.new_pet(qh, output, area, origin);
         let Some(old) = self.pet.replace(new) else { return };
@@ -148,8 +156,10 @@ impl App {
         (Vec3::new(min.x, max.y - h as f32 / m, min.z), Vec3::new(min.x + w as f32 / m, max.y, max.z))
     }
 
-    /// Sizes her surface for `frame`. A new size takes a configure round trip, which then applies it; returns
-    /// whether it applied at once.
+    /**
+    Sizes her surface for `frame`. A new size takes a configure round trip, which then applies it; returns
+    whether it applied at once.
+    */
     pub fn resize_frame(&mut self, frame: (Vec3, Vec3)) -> bool {
         let size = self.size_of(frame);
         let Some(pet) = &self.pet else { return false };
@@ -163,8 +173,10 @@ impl App {
         false
     }
 
-    /// Draws `frame` from now on, moving the surface so her waist stays on the same global pixel. The margin is
-    /// committed with the next frame drawn.
+    /**
+    Draws `frame` from now on, moving the surface so her waist stays on the same global pixel. The margin is
+    committed with the next frame drawn.
+    */
     fn apply_frame(&mut self, frame: (Vec3, Vec3)) {
         let (a, b) = (self.px(self.stances.waist), self.px_in(frame, self.stances.waist));
         self.frame = frame;

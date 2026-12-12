@@ -63,8 +63,10 @@ pub fn edge_stance(edge: Edge) -> Stance {
 /// Shortest a drag lasts, as Mate Engine's `dragLockTimer`: a quick click still shows her held.
 pub const DRAG_LOCK: Duration = Duration::from_millis(300);
 
-/// She is held: where the pointer holds her, relative to her waist, and since when. As in Mate Engine, the grab
-/// point stays where she was pressed.
+/**
+She is held: where the pointer holds her, relative to her waist, and since when. As in Mate Engine, the grab
+point stays where she was pressed.
+*/
 pub struct Drag {
     /// Pointer minus waist, in logical pixels, when pressed.
     pub offset: (f64, f64),
@@ -86,8 +88,10 @@ pub struct PetSurface {
     pub scale: i32,
     pub configured: bool,
     pub frame_pending: bool,
-    /// Whether a buffer was ever presented. Until then the compositor sends no frame callbacks, so the first
-    /// frame must always be drawn.
+    /**
+    Whether a buffer was ever presented. Until then the compositor sends no frame callbacks, so the first
+    frame must always be drawn.
+    */
     pub drawn: bool,
 }
 
@@ -256,8 +260,10 @@ impl App {
         pet.drawn = true;
     }
 
-    /// Runs her behaviour while she is not held, on an edge or in mid-air: sets her stance and idle action, and
-    /// returns how many pixels she moves along the edge this frame.
+    /**
+    Runs her behaviour while she is not held, on an edge or in mid-air: sets her stance and idle action, and
+    returns how many pixels she moves along the edge this frame.
+    */
     fn behave(&mut self, dt: f32) -> f64 {
         if self.drag.is_some() {
             return 0.0;
@@ -295,8 +301,10 @@ impl App {
         (lo - start, end - hi)
     }
 
-    /// On an edge and not held: moves her `moved` pixels along it, keeping her contact on it as it eases between
-    /// stances.
+    /**
+    On an edge and not held: moves her `moved` pixels along it, keeping her contact on it as it eases between
+    stances.
+    */
     fn follow_edge(&mut self, moved: f64) {
         let (Some((edge, _)), None, Some(pet)) = (self.attached, &self.drag, &self.pet) else { return };
         let old = pet.origin;

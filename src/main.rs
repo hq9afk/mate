@@ -55,9 +55,11 @@ fn main() {
     // Start settled, so nothing jumps when she first appears.
     physics.pre_roll(1.0, &skeleton.world(&base));
 
-    // Each stance's frame covers every pose the animator and physics can reach in it, so it never needs
-    // rebuilding while she moves. Its click-through outline covers her with hair and skirt at rest: a clickable
-    // box around everywhere they could swing would catch clicks meant for windows beside her.
+    /*
+    Each stance's frame covers every pose the animator and physics can reach in it, so it never needs
+    rebuilding while she moves. Its click-through outline covers her with hair and skirt at rest: a clickable
+    box around everywhere they could swing would catch clicks meant for windows beside her.
+    */
     let started = Instant::now();
     let clips = Clips::load(&path.parent().unwrap_or(Path::new(".")).join("clips"), &skeleton);
     log::info!(
@@ -99,8 +101,10 @@ fn main() {
 
     // The GPU is chosen against a bare, role-less surface, which exists only for that.
     let probe = compositor.create_surface(&qh);
-    // SAFETY: `probe` outlives the target made from it (dropped on the next line), and the display lives until
-    // the end of `main`.
+    /*
+    SAFETY: `probe` outlives the target made from it (dropped on the next line), and the display lives until
+    the end of `main`.
+    */
     let renderer = unsafe {
         let (renderer, target) =
             Renderer::new(WaylandHandles { display, surface: surface::surface_ptr(&probe) }, &model, stand_min, stand_max);

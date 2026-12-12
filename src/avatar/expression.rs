@@ -20,8 +20,10 @@ const REACTION_EASE: f32 = 0.25;
 /// How long she looks happy after being put down.
 const PUT_DOWN: f32 = 1.5;
 
-/// Morph weights for expressions on at the given strengths. Binds that hit the same target add up, clamped
-/// to 1; past `MAX_ACTIVE` targets in a mesh, the smallest are dropped.
+/**
+Morph weights for expressions on at the given strengths. Binds that hit the same target add up, clamped
+to 1; past `MAX_ACTIVE` targets in a mesh, the smallest are dropped.
+*/
 pub fn morph_weights<'a>(meshes: usize, on: impl IntoIterator<Item = (&'a Expression, f32)>) -> MorphWeights {
     let mut out: MorphWeights = vec![Vec::new(); meshes];
     for (e, s) in on {

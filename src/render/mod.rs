@@ -33,10 +33,12 @@ struct GpuPrimitive {
     blend: bool,
 }
 
-/// Raw Wayland pointers for a surface to draw on.
-///
-/// # Safety
-/// Both must be live `wl_display` / `wl_surface` pointers that outlive the `Target` made from them.
+/**
+Raw Wayland pointers for a surface to draw on.
+
+# Safety
+Both must be live `wl_display` / `wl_surface` pointers that outlive the `Target` made from them.
+*/
 #[derive(Clone, Copy)]
 pub struct WaylandHandles {
     pub display: NonNull<std::ffi::c_void>,
@@ -69,10 +71,12 @@ pub struct Renderer {
 }
 
 impl Renderer {
-    /// Sets up the GPU for `first` and uploads `model`, framed so the view-space box `min..max` fills a target.
-    ///
-    /// # Safety
-    /// See [`WaylandHandles`].
+    /**
+    Sets up the GPU for `first` and uploads `model`, framed so the view-space box `min..max` fills a target.
+
+    # Safety
+    See [`WaylandHandles`].
+    */
     pub unsafe fn new(first: WaylandHandles, model: &Model, min: Vec3, max: Vec3) -> (Renderer, Target) {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
         let surface = unsafe { create_surface(&instance, first) };
@@ -322,8 +326,10 @@ impl Renderer {
         (renderer, target)
     }
 
-    /// # Safety
-    /// See [`WaylandHandles`].
+    /**
+    # Safety
+    See [`WaylandHandles`].
+    */
     pub unsafe fn create_target(&self, handles: WaylandHandles) -> Target {
         self.wrap(unsafe { create_surface(&self.instance, handles) })
     }
@@ -465,8 +471,10 @@ fn f32_bytes(values: &[f32]) -> Vec<u8> {
     values.iter().flat_map(|f| f.to_ne_bytes()).collect()
 }
 
-/// Orthographic projection fitting `min..max`. Near and far are negated because the camera looks down -Z: the
-/// front (+Z) gets depth 0.
+/**
+Orthographic projection fitting `min..max`. Near and far are negated because the camera looks down -Z: the
+front (+Z) gets depth 0.
+*/
 fn view_proj(min: Vec3, max: Vec3) -> Mat4 {
     glam::camera::rh::proj::directx::orthographic(min.x, max.x, min.y, max.y, -max.z - 0.1, -min.z + 0.1)
 }
