@@ -199,6 +199,12 @@ impl App {
 
     /// Called from the current surface's frame callback and after its first configure.
     pub fn tick(&mut self, qh: &QueueHandle<Self>) {
+        // Pointer events stop once the cursor outruns her outline or crosses a monitor, so follow it every frame too.
+        if self.drag.as_ref().is_some_and(|d| !d.released)
+            && let Some((x, y)) = hyprland::cursor_pos()
+        {
+            self.drag_to(qh, (x as f64, y as f64));
+        }
         let Some(pet) = &self.pet else { return };
         if !pet.configured || pet.frame_pending {
             return;

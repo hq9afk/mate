@@ -116,7 +116,7 @@ impl App {
     She is held and the pointer is at global `cursor`: follow it, attaching to an edge she is brought close to
     and leaving it when pulled away.
     */
-    fn drag_to(&mut self, qh: &QueueHandle<Self>, cursor: (f64, f64)) {
+    pub fn drag_to(&mut self, qh: &QueueHandle<Self>, cursor: (f64, f64)) {
         let Some(drag) = &self.drag else { return };
         let (off, held) = (drag.offset, drag.since.elapsed());
         let waist = self.px(self.stances.waist);
