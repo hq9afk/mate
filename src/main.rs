@@ -60,7 +60,12 @@ fn main() {
     // box around everywhere they could swing would catch clicks meant for windows beside her.
     let started = Instant::now();
     let clips = Clips::load(&path.parent().unwrap_or(Path::new(".")).join("clips"), &skeleton);
-    log::info!("loaded {} idle actions in {:.2?}", clips.idles.len(), started.elapsed());
+    log::info!(
+        "loaded {} idle actions{} in {:.2?}",
+        clips.idles.len(),
+        if clips.dragging.is_some() { " and the dragging loop" } else { "" },
+        started.elapsed()
+    );
     let started = Instant::now();
     let mut stances = Stances::build(&model, &skeleton, &base, &physics, clips, SILHOUETTE_BANDS);
     let outlines = std::mem::take(&mut stances.outlines);

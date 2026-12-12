@@ -38,7 +38,7 @@ const FRAME_PAD: f32 = 0.02;
 pub const TRANSITION: f32 = 0.25;
 /// How long an idle action takes to fade in and out, in seconds: Mate Engine's `IDLE_TRANSITION_TIME`.
 pub const ACTION_FADE: f32 = 1.0;
-/// Clip samples per second of clip in the frame of `Stand` (idle actions).
+/// Clip samples per second of clip in the frame of `Stand` (idle actions) and `Lifted` (the dragging loop).
 const CLIP_FRAMING: f32 = 1.0;
 
 /// Arms lowered from the T-pose, elbows slightly bent. Spring chains are left to the physics.
@@ -245,10 +245,14 @@ pub struct Stances {
 }
 
 impl Stances {
-    /// Frames every stance, with outlines of `bands` bands. `physics` must be based on the standing `base`.
-    /// Standing, her frame covers the idle actions too, whose soles this measures.
+    /// Frames every stance, with outlines of `bands` bands. `physics` must be based on the standing `base`. Held,
+    /// she takes the dragging clip's pose if there is one; standing, her frame covers the idle actions too, whose
+    /// soles this measures.
     pub fn build(model: &Model, sk: &Skeleton, base: &Pose, physics: &Physics, mut clips: Clips, bands: usize) -> Stances {
-        let poses: Vec<Pose> = Stance::ALL.iter().map(|&s| stance_pose(sk, base, s)).collect();
+        let mut poses: Vec<Pose> = Stance::ALL.iter().map(|&s| stance_pose(sk, base, s)).collect();
+        if let Some(d) = &clips.dragging {
+            poses[Stance::Lifted.index()] = d.sample(0.0);
+        }
         let waist = contact(model, sk, &poses[Stance::Lifted.index()], Stance::Lifted);
         let soles = contact(model, sk, base, Stance::Stand).y;
         clips.measure_soles(sk, soles);
@@ -267,6 +271,7 @@ impl Stances {
                 let without_clips = frame;
                 let played: Vec<&Clip> = match s {
                     Stance::Stand => clips.idles.iter().collect(),
+                    Stance::Lifted => clips.dragging.iter().collect(),
                     _ => Vec::new(),
                 };
                 for clip in played {
@@ -347,8 +352,9 @@ pub struct Animator {
     cycling: Stance,
     phase: f32,
     clips: Rc<Clips>,
-    /// Seconds of animation so far.
+    /// Seconds of animation so far, and when she was last lifted, which the dragging loop plays from.
     clock: f32,
+    lifted_since: f32,
     action: Option<Action>,
     sway: Sway,
     head_position: Vec3,
@@ -393,6 +399,7 @@ impl Animator {
             phase: 0.0,
             clips: stances.clips.clone(),
             clock: 0.0,
+            lifted_since: 0.0,
             action: None,
             sway: Sway::default(),
             head_position,
@@ -434,6 +441,9 @@ impl Animator {
         if stance.cycles() {
             self.cycling = stance;
         }
+        if stance == Stance::Lifted {
+            self.lifted_since = self.clock;
+        }
         self.stance = stance;
         self.progress = 0.0;
         self.duration = duration;
@@ -467,9 +477,11 @@ impl Animator {
         self.action.is_some()
     }
 
-    /// How much of her pose is a clip, 0 to 1: the idle action's weight.
-    fn mocap(&self) -> f32 {
-        self.playing().map_or(0.0, |(_, _, w)| w)
+    /// How much of her pose is a clip, 0 to 1: the idle action's weight, or how lifted she is when held plays the
+    /// dragging loop.
+    fn mocap(&self, share: Vec3) -> f32 {
+        let lifted = if self.clips.dragging.is_some() { share.y } else { 0.0 };
+        self.playing().map_or(0.0, |(_, _, w)| w).max(lifted)
     }
 
     /// The idle action playing, its clip time and its eased weight.
@@ -478,8 +490,16 @@ impl Animator {
         Some((&self.clips.idles[a.clip], self.clock - a.start, smoothstep(a.weight)))
     }
 
+    /// `stance`'s base pose now: held, the dragging loop where it has got to.
+    fn stance_base(&self, stance: Stance) -> Pose {
+        match &self.clips.dragging {
+            Some(d) if stance == Stance::Lifted => d.sample(self.clock - self.lifted_since),
+            _ => self.poses[stance.index()].clone(),
+        }
+    }
+
     fn base(&self) -> Pose {
-        let to = self.poses[self.stance.index()].clone();
+        let to = self.stance_base(self.stance);
         let base = if self.progress >= 1.0 { to } else { Pose::blend(&self.from, &to, self.eased()) };
         match self.playing() {
             Some((clip, t, w)) => Pose::blend(&base, &clip.sample(t), w),
@@ -563,7 +583,7 @@ impl Animator {
         let sway = (TAU * t / SWAY_PERIOD).sin();
         let share = self.share();
         // Mocap leads the head and eyes itself: the look-at fades out while a clip shows.
-        let free = 1.0 - self.mocap();
+        let free = 1.0 - self.mocap(share);
         let mut p = compose(sk, &self.base(), breath, sway, self.head * free, self.eyes * free, share.x);
         cycle(&mut p, self.cycling, self.phase, share.z, &self.gait);
         self.sway.apply(sk, &mut p, self.waist, share.y);
@@ -729,19 +749,21 @@ mod tests {
             out
         };
         let same = |m: &[Vec<glam::Mat4>]| m[0].iter().zip(&m[1]).all(|(a, b)| a.abs_diff_eq(*b, 1e-5));
-        // An idle action at full weight.
+        // An idle action at full weight, and the dragging loop held.
         let mut a = Animator::new(&sk, &st, Stance::Stand);
         assert!(!same(&looks(&mut a)), "the procedural idle follows the cursor");
         a.act(Some(0));
         a.update(ACTION_FADE + 0.1, Vec2::ZERO, 0.0);
         assert!(same(&looks(&mut a)), "an idle action follows the cursor");
+        let mut a = Animator::new(&sk, &st, Stance::Lifted);
+        assert!(same(&looks(&mut a)), "the dragging loop follows the cursor");
     }
 
     #[test]
     fn clips_stay_inside_frames() {
         let (m, sk, physics, st) = setup();
         let still = Vec3::ZERO;
-        // Every idle action standing, faded in and out.
+        // Every idle action standing, faded in and out, and the whole dragging loop while dragged.
         for i in 0..st.clips.idles.len() {
             let mut a = Animator::new(&sk, &st, Stance::Stand);
             let mut ph = physics.clone();
@@ -752,6 +774,12 @@ mod tests {
             a.act(None);
             run_inside(&m, &sk, &mut a, &mut ph, 0.0, 66, still, 6, st.acting, 0.0, &format!("{what} out"));
         }
+        let mut a = Animator::new(&sk, &st, Stance::Lifted);
+        let mut ph = physics.clone();
+        ph.rebase(&a.physics_bases());
+        let frames = (st.clips.dragging.as_ref().unwrap().length * 60.0 * 2.0) as u32;
+        let drag = Vec3::new(2.0 / 60.0, 1.0 / 60.0, 0.0);
+        run_inside(&m, &sk, &mut a, &mut ph, 0.0, frames, drag, 15, st.frame(&[Stance::Lifted]), 0.0, "dragging loop");
     }
 
     #[test]

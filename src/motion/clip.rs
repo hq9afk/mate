@@ -1,4 +1,4 @@
-//! Mate Engine's clips, baked onto her rig by `tools/bake_clips`: the idle actions.
+//! Mate Engine's clips, baked onto her rig by `tools/bake_clips`: the idle actions and the dragging loop.
 
 use std::path::Path;
 
@@ -7,7 +7,7 @@ use serde_json::Value;
 
 use crate::avatar::skeleton::{Pose, Skeleton};
 
-/// Mate Engine's dragging loop, not an idle action.
+/// The dragging loop's name; every other clip but `BASE_IDLE` is an idle action.
 const DRAGGING: &str = "PET_DRAGGING";
 /// Mate Engine's base idle, a breathing loop the procedural idle already covers.
 const BASE_IDLE: &str = "PET_IDLE";
@@ -172,26 +172,28 @@ impl Clip {
 
 /// Every baked clip she has.
 pub struct Clips {
+    pub dragging: Option<Clip>,
     pub idles: Vec<Clip>,
 }
 
 impl Clips {
     pub fn none() -> Clips {
-        Clips { idles: Vec::new() }
+        Clips { dragging: None, idles: Vec::new() }
     }
 
     /// Loads every `*.json` in `dir`, skipping, with a warning, any that doesn't load.
     pub fn load(dir: &Path, sk: &Skeleton) -> Clips {
         let mut clips = Clips::none();
         let Ok(entries) = std::fs::read_dir(dir) else {
-            log::warn!("no clips in {}: no idle actions", dir.display());
+            log::warn!("no clips in {}: no idle actions, and a still pose while dragged", dir.display());
             return clips;
         };
         let mut paths: Vec<_> = entries.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.extension() == Some("json".as_ref())).collect();
         paths.sort();
         for path in paths {
             match Clip::load(&path, sk) {
-                Ok(c) if c.name == DRAGGING || c.name == BASE_IDLE => {}
+                Ok(c) if c.name == DRAGGING => clips.dragging = Some(c),
+                Ok(c) if c.name == BASE_IDLE => {}
                 Ok(c) => clips.idles.push(c),
                 Err(e) => log::warn!("skipping {}: {e}", path.display()),
             }
@@ -204,7 +206,7 @@ impl Clips {
         let feet: Vec<usize> = ["leftFoot", "rightFoot", "leftToes", "rightToes"].iter().filter_map(|n| sk.bone(n)).collect();
         let rest = sk.world(&Pose::default());
         let drop = feet.iter().map(|&n| rest.position(n).y).fold(f32::MAX, f32::min) - rest_soles;
-        for c in &mut self.idles {
+        for c in self.idles.iter_mut().chain(&mut self.dragging) {
             c.measure_soles(sk, &feet, drop);
         }
     }
@@ -241,10 +243,10 @@ mod tests {
         let sk = Skeleton::new(&m);
         let clips = baked(&sk);
         assert_eq!(clips.idles.len(), 18, "{:?}", clips.idles.iter().map(|c| &c.name).collect::<Vec<_>>());
-        let clip = &clips.idles[0];
-        assert_eq!(clip.nodes.len(), 54);
+        let drag = clips.dragging.as_ref().expect("the dragging clip");
+        assert_eq!(drag.nodes.len(), 54);
         // Sampling wraps around: the end of the loop is its start.
-        let (a, b) = (sk.joint_matrices(&clip.sample(0.0)), sk.joint_matrices(&clip.sample(clip.frames() as f32 / clip.fps)));
+        let (a, b) = (sk.joint_matrices(&drag.sample(0.0)), sk.joint_matrices(&drag.sample(drag.frames() as f32 / drag.fps)));
         assert!(a.iter().zip(&b).all(|(x, y)| x.abs_diff_eq(*y, 1e-5)));
     }
 
@@ -259,6 +261,8 @@ mod tests {
         let clips = baked(&sk);
         let base = crate::motion::animation::base_pose(&sk);
         let mut poses = vec![("stand".to_string(), base)];
+        let drag = clips.dragging.as_ref().unwrap();
+        poses.extend([0.0, 3.0, 6.0].map(|t| (format!("drag_{t}"), drag.sample(t))));
         for c in &clips.idles {
             poses.push((c.name.clone(), c.sample(c.length / 2.0)));
         }
@@ -279,5 +283,23 @@ mod tests {
             out.extend(img);
             std::fs::write(dir.join(format!("{name}.pgm")), out).unwrap();
         }
+    }
+
+    #[test]
+    fn dragging_hangs_limbs() {
+        let m = keqing();
+        let sk = Skeleton::new(&m);
+        let drag = baked(&sk).dragging.unwrap();
+        let w = sk.world(&drag.sample(1.0));
+        let at = |n: &str| w.position(sk.bone(n).unwrap());
+        for s in ["left", "right"] {
+            let (upper, lower, hand) = (at(&format!("{s}UpperArm")), at(&format!("{s}LowerArm")), at(&format!("{s}Hand")));
+            let elbow = (lower - upper).angle_between(hand - lower).to_degrees();
+            assert!(elbow < 25.0, "{s} elbow bent {elbow}°");
+            let (knee, foot, toes) = (at(&format!("{s}LowerLeg")), at(&format!("{s}Foot")), at(&format!("{s}Toes")));
+            assert!(foot.y < knee.y - 0.2 && toes.y < foot.y, "{s} knee {knee} foot {foot} toes {toes}");
+        }
+        // Held tilted forward and sideways, but still head up.
+        assert!(at("head").y > at("hips").y + 0.2, "head {} hips {}", at("head"), at("hips"));
     }
 }
