@@ -35,6 +35,10 @@ cmd_install() {
     for asset in "${ASSETS[@]}"; do
         as_root install -Dm644 "asset/$asset" "$DESTDIR$DATA/$asset"
     done
+    # Mate Engine's clips baked onto the model by tools/bake_clips; mate runs without them.
+    if compgen -G "asset/clips/*.json" >/dev/null; then
+        as_root install -Dm644 -t "$DESTDIR$DATA/clips" asset/clips/*.json
+    fi
 }
 
 cmd_restart() {
