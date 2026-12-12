@@ -3,7 +3,7 @@ Bakes Mate Engine's idle, dragging and sitting clips onto a VRM 0.x model, and d
 Run in batch mode (see README.md):
   <editor> -batchmode -nographics -quit -projectPath <mateengine> -executeMethod BakeClips.Run \
     -logFile - -vrm <repo>/asset/keqing.vrm -out <repo>
-Writes <out>/asset/clips/<clip>.json and <out>/tools/bake_clips/out/humanoid.json.
+Writes <out>/asset/clips/<name>.json (`Name`) and <out>/tools/bake_clips/out/humanoid.json.
 
 Clip JSON, all in Unity's world space with the model loaded at the origin, unturned:
   name, fps, frames, length (seconds)
@@ -95,8 +95,8 @@ public static class BakeClips
             Directory.CreateDirectory(clipDir);
             foreach (var clip in clips)
             {
-                File.WriteAllText(Path.Combine(clipDir, clip.name + ".json"), BakeClip(animator, rig, clip));
-                Debug.Log($"baked {clip.name} ({clip.length:F2} s)");
+                File.WriteAllText(Path.Combine(clipDir, Name(clip.name) + ".json"), BakeClip(animator, rig, clip));
+                Debug.Log($"baked {clip.name} as {Name(clip.name)} ({clip.length:F2} s)");
             }
 
             var tableDir = Path.Combine(outDir, "tools", "bake_clips", "out");
@@ -136,6 +136,16 @@ public static class BakeClips
         foreach (var name in SitClips)
             idles.Add(sitMotions.FirstOrDefault(c => c.name == name) ?? throw new Exception($"no {name} in {SitState}"));
         return idles;
+    }
+
+    /// Mate Engine's clip name without `PET_`, the idles numbered 01 to 19: `PET_IDLE` is 01, `PET_IDLE_UPDATE2_0k` 15 + k.
+    static string Name(string clip)
+    {
+        const string idle = "PET_IDLE_", update = "PET_IDLE_UPDATE2_";
+        if (clip == "PET_IDLE") return "IDLE_01";
+        if (clip.StartsWith(update)) return $"IDLE_{15 + int.Parse(clip.Substring(update.Length), CultureInfo.InvariantCulture):D2}";
+        if (clip.StartsWith(idle)) return $"IDLE_{int.Parse(clip.Substring(idle.Length), CultureInfo.InvariantCulture):D2}";
+        return clip.StartsWith("PET_") ? clip.Substring(4) : clip;
     }
 
     static void CollectStates(AnimatorStateMachine machine, List<AnimatorState> states)
@@ -229,7 +239,7 @@ public static class BakeClips
 
         var j = new Json();
         j.Open('{');
-        j.Key("name").Str(clip.name);
+        j.Key("name").Str(Name(clip.name));
         j.Key("fps").Num(Fps);
         j.Key("frames").Num(frames);
         j.Key("length").Num(clip.length);

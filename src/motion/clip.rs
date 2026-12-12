@@ -8,11 +8,11 @@ use serde_json::Value;
 use crate::avatar::skeleton::{Pose, Skeleton, World};
 
 /// The dragging loop's name; every other clip but `BASE_IDLE` and the sits is an idle action.
-const DRAGGING: &str = "PET_DRAGGING";
+const DRAGGING: &str = "DRAGGING";
 /// The sitting clips' prefix.
-const SIT: &str = "PET_SIT_";
-/// Mate Engine's base idle, a breathing loop the procedural idle already covers.
-const BASE_IDLE: &str = "PET_IDLE";
+const SIT: &str = "SIT_";
+/// Mate Engine's base idle (`PET_IDLE`), a breathing loop the procedural idle already covers.
+const BASE_IDLE: &str = "IDLE_01";
 /// Largest gap allowed between the baked T-pose and her own, in metres.
 const FIT: f32 = 1e-3;
 
@@ -256,7 +256,7 @@ mod tests {
         let sk = Skeleton::new(&m);
         let clips = baked(&sk);
         assert_eq!(clips.idles.len(), 18, "{:?}", clips.idles.iter().map(|c| &c.name).collect::<Vec<_>>());
-        assert_eq!(clips.sits.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["PET_SIT_01", "PET_SIT_02"]);
+        assert_eq!(clips.sits.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["SIT_01", "SIT_02"]);
         let drag = clips.dragging.as_ref().expect("the dragging clip");
         assert_eq!(drag.nodes.len(), 54);
         // Sampling wraps around: the end of the loop is its start.

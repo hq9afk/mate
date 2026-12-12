@@ -624,7 +624,7 @@ mod tests {
         for (n, w) in &report {
             println!("{n:24} {:.1} cm", w * 100.0);
         }
-        // Worst 2.6 cm (`PET_IDLE_9`) with the roots at `Skirt_2`, 7.9 cm before step 11.
+        // Worst 2.6 cm (`IDLE_09`) with the roots at `Skirt_2`, 7.9 cm before step 11.
         assert!(report.iter().all(|r| r.1 < 0.03), "{report:?}");
     }
 
