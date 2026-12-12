@@ -1,5 +1,6 @@
 mod animation;
 mod app;
+mod behaviour;
 mod colliders;
 mod expression;
 mod geometry;
@@ -26,8 +27,9 @@ use wayland_client::{Connection, globals::registry_queue_init};
 
 use animation::{Animator, Stances, base_pose};
 use app::App;
+use behaviour::Behaviour;
 use expression::Face;
-use geometry::{Edge, on_edge};
+use geometry::{Edge, on_edge, stretches};
 use model::Model;
 use physics::Physics;
 use render::{Renderer, WaylandHandles};
@@ -125,8 +127,11 @@ fn main() {
         skeleton,
         physics,
         face,
+        behaviour: Behaviour::new(seed.rotate_left(32), ppm),
         drag: None,
         attached: None,
+        carry: (0.0, 0.0),
+        landing: None,
         unsnapped: None,
         motion: (0.0, 0.0),
         pointer_local: None,
@@ -151,9 +156,16 @@ fn main() {
     app.frame = app.fit(app.frame);
     app.size = app.size_of(app.frame);
     app.renderer.set_frame(app.frame.0, app.frame.1);
-    // Standing on the middle of the bottom edge.
+    // Standing on the middle of the longest outer stretch of the bottom edge, else of the whole edge.
     let soles = app.px(app.stances.contacts[Stance::Stand.index()]);
-    let origin = on_edge(area, Edge::Bottom, soles, (area.x + (area.w - app.size.0) / 2.0, 0.0));
+    let areas: Vec<_> = outputs.iter().map(|(_, a)| *a).collect();
+    let i = outputs.iter().position(|(o, _)| *o == output).unwrap();
+    let longest = stretches(&areas, i, Edge::Bottom).into_iter().max_by(|a, b| (a.1 - a.0).total_cmp(&(b.1 - b.0)));
+    let (start, end) = longest.unwrap_or((area.x, area.x + area.w));
+    let origin = on_edge(area, Edge::Bottom, soles, ((start + end) / 2.0 - soles.0, 0.0));
+    if longest.is_some() {
+        app.attached = Some((Edge::Bottom, (0.0, 0.0)));
+    }
     log::info!("starting on {} at {:?}", app.output_state.info(&output).and_then(|i| i.name).unwrap_or_default(), origin);
     app.pet = Some(app.new_pet(&qh, output, area, origin));
 

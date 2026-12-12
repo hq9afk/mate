@@ -10,6 +10,7 @@ use wayland_client::{
 use std::time::Instant;
 
 use crate::{
+    animation::TRANSITION,
     app::{App, Drag, SIT_SNAP, SNAP, SNAP_HOLD, UNSNAP, UNSNAP_COOLDOWN, edge_stance},
     geometry::{Edge, Rect, area_at, lands, on_edge, outer, snap},
     hyprland,
@@ -82,8 +83,8 @@ impl PointerHandler for App {
                     let waist = self.px(self.stances.waist);
                     let offset = (gx - surface_origin.0 - waist.0, gy - surface_origin.1 - waist.1);
                     self.drag = Some(Drag { offset, since: Instant::now() });
-                    self.attached = None;
-                    self.set_stance(Stance::Lifted);
+                    (self.attached, self.landing, self.carry) = (None, None, (0.0, 0.0));
+                    self.set_stance(Stance::Lifted, TRANSITION);
                     self.face.press();
                 }
                 PointerEventKind::Release { button: BTN_LEFT, .. } if self.drag.is_some() => {
@@ -123,7 +124,7 @@ impl App {
             if pulled || !on_output || !outer(&areas, i, edge, along) {
                 self.attached = None;
                 self.unsnapped = Some(Instant::now());
-                self.set_stance(Stance::Lifted);
+                self.set_stance(Stance::Lifted, TRANSITION);
             }
         } else if held >= SNAP_HOLD && self.unsnapped.is_none_or(|t| t.elapsed() >= UNSNAP_COOLDOWN) {
             let seat = self.px(self.stances.lifted_seat);
@@ -131,7 +132,7 @@ impl App {
             let body = Rect { x: free.0 + body.x, y: free.1 + body.y, ..body };
             if let Some(edge) = snap(&areas, i, (free.0 + seat.0, free.1 + seat.1), body, SIT_SNAP) {
                 self.attached = Some((edge, cursor));
-                self.set_stance(edge_stance(edge));
+                self.set_stance(edge_stance(edge), TRANSITION);
             }
         }
 
@@ -146,14 +147,20 @@ impl App {
     }
 
     /// Let go: on an edge she stays; with her feet near a bottom edge she stands on it; anywhere else she stands
-    /// where she is.
+    /// where she is. Her behaviour starts over from there.
     fn release(&mut self, qh: &QueueHandle<Self>) {
         self.drag = None;
         self.grab = None;
         self.face.release();
-        if self.attached.is_some() {
-            return;
+        if self.attached.is_none() {
+            self.put_down(qh);
         }
+        self.behaviour.reset(self.animator.stance());
+        // The drag placed her by her new stance's contact already.
+        self.animator.snap_contact();
+    }
+
+    fn put_down(&mut self, qh: &QueueHandle<Self>) {
         let Some(pet) = &self.pet else { return };
         let (origin, output) = (pet.origin, pet.output.clone());
         let outputs = output_areas(&self.output_state);
@@ -162,12 +169,16 @@ impl App {
         let feet = self.px(self.stances.lifted_feet);
         let waist = self.px(self.stances.waist);
         let lands_on_edge = lands(&areas, i, (origin.0 + feet.0, origin.1 + feet.1), SNAP);
-        self.set_stance(Stance::Stand);
+        self.set_stance(Stance::Stand, TRANSITION);
         let placed = if lands_on_edge {
             on_edge(areas[i], Edge::Bottom, self.px(self.stances.contacts[Stance::Stand.index()]), origin)
         } else {
             origin
         };
         self.move_to(qh, (origin.0 + waist.0, origin.1 + waist.1), placed);
+        // Attached only now, so the move still keeps her inside her output.
+        if lands_on_edge {
+            self.attached = Some((Edge::Bottom, (0.0, 0.0)));
+        }
     }
 }

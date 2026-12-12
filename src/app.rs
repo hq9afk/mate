@@ -23,13 +23,15 @@ use wayland_client::{
 
 use crate::{
     animation::{Animator, Stances, TRANSITION},
+    behaviour::{Behaviour, Ctx, SETTLE},
     expression::Face,
-    geometry::{Edge, Rect, Silhouette},
+    geometry::{Edge, Rect, Silhouette, on_edge, outer, stretch},
     hyprland,
     physics::Physics,
     render::{Renderer, Target},
     skeleton::Skeleton,
     stance::{Side, Stance},
+    surface::{output_areas, set_margin},
 };
 
 /// How far in front of her head, in metres, the cursor is imagined. Smaller makes her turn more readily.
@@ -120,10 +122,15 @@ pub struct App {
     pub animator: Animator,
     pub physics: Physics,
     pub face: Face,
+    pub behaviour: Behaviour,
 
     pub drag: Option<Drag>,
-    /// The edge she holds or sits on, and where the pointer was when she attached during a drag.
+    /// The edge she stands, sits, hangs or clings on, and where the pointer was when she attached during a drag.
     pub attached: Option<(Edge, (f64, f64))>,
+    /// What rounding the surface's origin to whole pixels left out, so slow moves along an edge add up.
+    pub carry: (f64, f64),
+    /// Dropping from a side edge onto a bottom edge: her waist's global position at the start and the end.
+    pub landing: Option<((f64, f64), (f64, f64))>,
     pub unsnapped: Option<Instant>,
     /// Surface motion in logical pixels since the last drawn frame, for the sway.
     pub motion: (f64, f64),
@@ -177,12 +184,12 @@ impl App {
         self.motion = (self.motion.0 + dx, self.motion.1 + dy);
     }
 
-    /// Starts easing into `stance`; her click-through outline changes at once.
-    pub fn set_stance(&mut self, stance: Stance) {
+    /// Starts easing into `stance` over `duration` seconds; her click-through outline changes at once.
+    pub fn set_stance(&mut self, stance: Stance, duration: f32) {
         if stance == self.animator.stance() {
             return;
         }
-        self.animator.set_stance(stance);
+        self.animator.set_stance(stance, duration);
         if let Some(pet) = &self.pet {
             self.update_input_region(pet);
         }
@@ -209,8 +216,11 @@ impl App {
         }
 
         let now = Instant::now();
-        let full_rate =
-            self.drag.is_some() || !self.animator.settled() || self.physics.moving() || self.face.transitioning();
+        let full_rate = self.drag.is_some()
+            || !self.animator.settled()
+            || self.physics.moving()
+            || self.face.transitioning()
+            || self.behaviour.moving();
         let pet = self.pet.as_mut().unwrap();
         let surface = pet.surface.wl_surface();
         surface.frame(qh, FrameCallbackData(surface.clone()));
@@ -224,7 +234,10 @@ impl App {
         let dt = (now - self.last_update).as_secs_f32().min(0.1);
         let velocity = Vec2::new(self.motion.0 as f32, self.motion.1 as f32) / dt.max(1e-3);
         self.motion = (0.0, 0.0);
-        self.animator.update(dt, velocity);
+        let moved = self.behave(dt);
+        self.animator.update(dt, velocity, (moved.abs() / self.ppm) as f32);
+        // Margins are committed with the frame drawn below.
+        self.follow_edge(moved);
         self.face.update(dt);
         self.last_update = now;
         self.last_draw = now;
@@ -235,8 +248,84 @@ impl App {
         self.renderer.update_joints(&self.skeleton.joint_matrices(&pose));
         self.renderer.update_morphs(&self.face.morph_weights());
         // The frame request is committed together with the buffer by `present`.
+        let pet = self.pet.as_mut().unwrap();
         self.renderer.draw(&pet.target);
         pet.drawn = true;
+    }
+
+    /// Runs her behaviour on an edge she is not held on: sets her stance, and returns how many pixels she moves
+    /// along the edge this frame.
+    fn behave(&mut self, dt: f32) -> f64 {
+        let (Some((edge, _)), None, None) = (self.attached, &self.drag, self.landing) else { return 0.0 };
+        let (room, floor) = self.room(edge);
+        let step = self.behaviour.update(dt, &Ctx { edge, hovered: self.pointer_local.is_some(), room, floor });
+        if step.land
+            && let Some(pet) = &self.pet
+        {
+            let from = (pet.origin.0 + self.carry.0, pet.origin.1 + self.carry.1 + step.moved);
+            let to = on_edge(pet.area, Edge::Bottom, self.px(self.stances.contacts[Stance::Stand.index()]), from);
+            let waist = self.px(self.stances.waist);
+            self.landing = Some(((from.0 + waist.0, from.1 + waist.1), (to.0 + waist.0, to.1 + waist.1)));
+            self.attached = Some((Edge::Bottom, (0.0, 0.0)));
+        }
+        if step.stance != self.animator.stance() {
+            log::debug!("{:?} to {:?} on {edge:?}", self.animator.stance(), step.stance);
+        }
+        let sitting = self.animator.stance() == Stance::Sit || step.stance == Stance::Sit;
+        self.set_stance(step.stance, if sitting { SETTLE } else { TRANSITION });
+        step.moved
+    }
+
+    /// Pixels from her outline to each end of `edge`'s outer stretch she is on, and whether a side edge's stretch
+    /// ends on an outer bottom edge under her.
+    fn room(&self, edge: Edge) -> ((f64, f64), bool) {
+        let none = ((0.0, 0.0), false);
+        let Some(pet) = &self.pet else { return none };
+        let outputs = output_areas(&self.output_state);
+        let areas: Vec<Rect> = outputs.iter().map(|(_, a)| *a).collect();
+        let Some(i) = outputs.iter().position(|(o, _)| *o == pet.output) else { return none };
+        let origin = (pet.origin.0 + self.carry.0, pet.origin.1 + self.carry.1);
+        let r = self.outline_rect(self.animator.stance());
+        let contact = self.px(self.animator.contact());
+        let (lo, hi, along) = match edge {
+            Edge::Bottom | Edge::Top => (origin.0 + r.x, origin.0 + r.x + r.w, origin.0 + contact.0),
+            Edge::Left | Edge::Right => (origin.1 + r.y, origin.1 + r.y + r.h, origin.1 + contact.1),
+        };
+        let Some((start, end)) = stretch(&areas, i, edge, along) else { return none };
+        let a = areas[i];
+        let soles = origin.0 + self.px(self.stances.contacts[Stance::Stand.index()]).0;
+        let floor =
+            matches!(edge, Edge::Left | Edge::Right) && end >= a.y + a.h - 0.5 && outer(&areas, i, Edge::Bottom, soles);
+        ((lo - start, end - hi), floor)
+    }
+
+    /// On an edge and not held: moves her `moved` pixels along it, keeping her contact on it as it eases between
+    /// stances, or drops her onto the floor she is landing on.
+    fn follow_edge(&mut self, moved: f64) {
+        let (Some((edge, _)), None, Some(pet)) = (self.attached, &self.drag, &self.pet) else { return };
+        let old = pet.origin;
+        let mut exact = (old.0 + self.carry.0, old.1 + self.carry.1);
+        match edge {
+            Edge::Bottom | Edge::Top => exact.0 += moved,
+            Edge::Left | Edge::Right => exact.1 += moved,
+        }
+        let placed = match self.landing {
+            Some((from, to)) => {
+                let (t, waist) = (self.animator.eased() as f64, self.px(self.stances.waist));
+                (from.0 + (to.0 - from.0) * t - waist.0, from.1 + (to.1 - from.1) * t - waist.1)
+            }
+            None => on_edge(pet.area, edge, self.px(self.animator.contact()), exact),
+        };
+        if self.animator.eased() >= 1.0 {
+            self.landing = None;
+        }
+        let pet = self.pet.as_mut().unwrap();
+        if (placed.0.round(), placed.1.round()) != old {
+            set_margin(pet, placed);
+        }
+        self.carry = (placed.0 - pet.origin.0, placed.1 - pet.origin.1);
+        let new = pet.origin;
+        self.surface_moved((new.0 - old.0, new.1 - old.1));
     }
 }
 

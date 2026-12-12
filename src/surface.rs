@@ -213,7 +213,7 @@ impl App {
     }
 }
 
-fn set_margin(pet: &mut PetSurface, origin: (f64, f64)) {
+pub fn set_margin(pet: &mut PetSurface, origin: (f64, f64)) {
     pet.origin = (origin.0.round(), origin.1.round());
     let (x, y) = ((pet.origin.0 - pet.area.x) as i32, (pet.origin.1 - pet.area.y) as i32);
     pet.surface.set_margin(y, 0, 0, x);

@@ -42,6 +42,14 @@ pub fn morph_weights<'a>(meshes: usize, on: impl IntoIterator<Item = (&'a Expres
     out
 }
 
+/// xorshift64* on a nonzero `state`, uniform in `0..1`.
+pub fn random(state: &mut u64) -> f32 {
+    *state ^= *state >> 12;
+    *state ^= *state << 25;
+    *state ^= *state >> 27;
+    (state.wrapping_mul(0x2545_f491_4f6c_dd1d) >> 40) as f32 / (1u64 << 24) as f32
+}
+
 /// Turns pointer events and time into expression weights: blinking, and reactions to hover, drag and drop.
 pub struct Face {
     expressions: Vec<Expression>,
@@ -100,12 +108,8 @@ impl Face {
         self.released_at = self.t;
     }
 
-    /// xorshift64*, uniform in `0..1`.
     fn random(&mut self) -> f32 {
-        self.rng ^= self.rng >> 12;
-        self.rng ^= self.rng << 25;
-        self.rng ^= self.rng >> 27;
-        (self.rng.wrapping_mul(0x2545_f491_4f6c_dd1d) >> 40) as f32 / (1u64 << 24) as f32
+        random(&mut self.rng)
     }
 
     fn gap(&mut self) -> f32 {

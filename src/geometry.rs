@@ -59,6 +59,49 @@ pub fn outer(areas: &[Rect], i: usize, edge: Edge, along: f64) -> bool {
     on && !areas.iter().enumerate().any(|(j, b)| j != i && b.contains(px, py))
 }
 
+/// The outer stretches of `areas[i]`'s `edge`, as `(start, end)` along it, in order: the edge less every part
+/// another area lies just past.
+pub fn stretches(areas: &[Rect], i: usize, edge: Edge) -> Vec<(f64, f64)> {
+    let a = areas[i];
+    let (lo, hi) = match edge {
+        Edge::Bottom | Edge::Top => (a.x, a.x + a.w),
+        Edge::Left | Edge::Right => (a.y, a.y + a.h),
+    };
+    let mut cuts: Vec<(f64, f64)> = areas
+        .iter()
+        .enumerate()
+        .filter(|&(j, _)| j != i)
+        .filter_map(|(_, b)| {
+            // The line just past the edge, and the span of `b` along it if `b` covers that line.
+            let (line, b0, b1, s0, s1) = match edge {
+                Edge::Bottom => (a.y + a.h + 0.5, b.y, b.y + b.h, b.x, b.x + b.w),
+                Edge::Top => (a.y - 0.5, b.y, b.y + b.h, b.x, b.x + b.w),
+                Edge::Left => (a.x - 0.5, b.x, b.x + b.w, b.y, b.y + b.h),
+                Edge::Right => (a.x + a.w + 0.5, b.x, b.x + b.w, b.y, b.y + b.h),
+            };
+            (line >= b0 && line < b1 && s1 > lo && s0 < hi).then_some((s0.max(lo), s1.min(hi)))
+        })
+        .collect();
+    cuts.sort_by(|p, q| p.0.total_cmp(&q.0));
+    let mut out = Vec::new();
+    let mut from = lo;
+    for (c0, c1) in cuts {
+        if c0 > from {
+            out.push((from, c0));
+        }
+        from = from.max(c1);
+    }
+    if hi > from {
+        out.push((from, hi));
+    }
+    out
+}
+
+/// The outer stretch of `areas[i]`'s `edge` that contains `along`, if it is outer there.
+pub fn stretch(areas: &[Rect], i: usize, edge: Edge, along: f64) -> Option<(f64, f64)> {
+    stretches(areas, i, edge).into_iter().find(|&(s, e)| along >= s && along < e)
+}
+
 /// The outer edge of `areas[i]` she attaches to while held, if any is within `reach`: the bottom by her `seat`,
 /// then the sides and top by her `body`'s outline, all in global pixels.
 pub fn snap(areas: &[Rect], i: usize, seat: (f64, f64), body: Rect, reach: f64) -> Option<Edge> {
@@ -132,7 +175,7 @@ impl Silhouette {
 
 #[cfg(test)]
 mod tests {
-    use super::{Edge, Rect, Silhouette, area_at, lands, on_edge, outer, snap};
+    use super::{Edge, Rect, Silhouette, area_at, lands, on_edge, outer, snap, stretch, stretches};
 
     #[test]
     fn silhouette_bands() {
@@ -211,6 +254,24 @@ mod tests {
         assert!(outer(&LAYOUT, 2, Edge::Left, 500.0));
         // Off the edge's own span.
         assert!(!outer(&LAYOUT, 2, Edge::Bottom, 2500.0));
+    }
+
+    #[test]
+    fn outer_stretches() {
+        // DP-3's bottom splits around HDMI-A-1; its right side is outer below DP-1.
+        assert_eq!(stretches(&LAYOUT, 0, Edge::Bottom), [(-1600.0, 0.0), (1920.0, 3520.0)]);
+        assert_eq!(stretch(&LAYOUT, 0, Edge::Bottom, 2500.0), Some((1920.0, 3520.0)));
+        assert_eq!(stretch(&LAYOUT, 0, Edge::Bottom, 100.0), None);
+        assert_eq!(stretches(&LAYOUT, 0, Edge::Right), [(-758.0, 0.0)]);
+        // HDMI-A-1's left side is one stretch, its top none.
+        assert_eq!(stretches(&LAYOUT, 2, Edge::Left), [(0.0, 1080.0)]);
+        assert_eq!(stretches(&LAYOUT, 2, Edge::Top), []);
+        // Stretches agree with `outer`.
+        for (i, edge) in [(0, Edge::Bottom), (0, Edge::Right), (1, Edge::Left), (2, Edge::Top), (0, Edge::Top)] {
+            for along in (-2000..7000).step_by(37).map(f64::from) {
+                assert_eq!(stretch(&LAYOUT, i, edge, along).is_some(), outer(&LAYOUT, i, edge, along), "{i} {edge:?} {along}");
+            }
+        }
     }
 
     #[test]
