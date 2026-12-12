@@ -215,8 +215,10 @@ impl App {
             // Waiting for the configure that brings the new size; it draws.
             return;
         }
-        let mut want = self.stances.frame(self.animator.covered());
-        if self.animator.action_shown() {
+        let covered = self.animator.covered();
+        let mut want = self.stances.frame(covered);
+        // Standing keeps room for idle actions, so starting one never resizes the surface.
+        if self.animator.action_shown() || covered.contains(&Stance::Stand) {
             want = (want.0.min(self.stances.acting.0), want.1.max(self.stances.acting.1));
         }
         let want = self.fit(want);
