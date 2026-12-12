@@ -22,15 +22,15 @@ use wayland_client::{
 };
 
 use crate::{
-    motion::animation::{Animator, Stances, TRANSITION},
-    desktop::behaviour::{Behaviour, Ctx, SETTLE},
     avatar::expression::Face,
+    avatar::skeleton::Skeleton,
+    desktop::behaviour::{Behaviour, Ctx, SETTLE},
     desktop::geometry::{Edge, Rect, Silhouette, on_edge, stretch},
     desktop::hyprland,
+    motion::animation::{Animator, Stances, TRANSITION},
     motion::physics::Physics,
-    render::{Renderer, Target},
-    avatar::skeleton::Skeleton,
     motion::stance::{Side, Stance},
+    render::{Renderer, Target},
     shell::saved::Saved,
     shell::surface::{output_areas, set_margin},
 };
@@ -45,9 +45,9 @@ pub const SNAP_HOLD: Duration = Duration::from_secs(1);
 /// After leaving an edge, how long until she can attach again.
 pub const UNSNAP_COOLDOWN: Duration = Duration::from_millis(300);
 /// How close, in logical pixels, her seat or outline must come to an edge to attach while held.
-pub const SIT_SNAP: f64 = 24.0;
+pub const SIT_SNAP: f64 = 25.0;
 /// How far the pointer must pull away from where she attached to lift her off.
-pub const UNSNAP: f64 = 48.0;
+pub const UNSNAP: f64 = 50.0;
 /// How close her feet must be to a bottom edge on release to stand on it.
 pub const SNAP: f64 = 40.0;
 
@@ -277,7 +277,12 @@ impl App {
     fn save(&mut self) {
         let stance = self.animator.stance();
         let resting = matches!(stance, Stance::Stand | Stance::Sit | Stance::Cling(_));
-        if !resting || self.drag.is_some() || self.behaviour.moving() || self.animator.eased() < 1.0 || self.animator.action_shown() {
+        if !resting
+            || self.drag.is_some()
+            || self.behaviour.moving()
+            || self.animator.eased() < 1.0
+            || self.animator.action_shown()
+        {
             return;
         }
         let Some(pet) = &self.pet else { return };
