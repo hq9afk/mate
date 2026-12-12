@@ -1,6 +1,7 @@
 /*!
-What she does by herself when not held: on a bottom edge she idles, walks, sits and plays idle actions; in mid-air
-she idles and plays idle actions; on any other edge she holds on and idles. The pointer over her pauses it all.
+What she does by herself when not held: on a bottom edge she idles, walks and plays idle actions; in mid-air she
+idles and plays idle actions; on any other edge she holds on and idles. Seated, which only a drag does, she stays
+seated. The pointer over her pauses it all.
 */
 
 use crate::{
@@ -12,17 +13,14 @@ use crate::{
 
 /// Seconds she idles before doing something.
 const IDLE: (f32, f32) = (8.0, 20.0);
-/// Shares of choices on a bottom edge that are walks and idle actions; the rest sit her down.
+/// Share of choices on a bottom edge that are walks; the rest are idle actions.
 const WALK_SHARE: f32 = 0.5;
-const ACT_SHARE: f32 = 0.3;
 /// How long an idle action plays at full weight, in seconds: Mate Engine's `IDLE_SWITCH_TIME`.
 const ACTION_HOLD: f32 = 10.0;
 /// How far one walk goes, in logical pixels.
 const WALK_DISTANCE: (f64, f64) = (150.0, 600.0);
 /// Walking speed in metres per second.
 const WALK_SPEED: f64 = 0.5;
-/// Seconds she stays sitting.
-const SIT_FOR: (f32, f32) = (20.0, 60.0);
 /// How close, in logical pixels, she comes to the end of an edge's outer stretch.
 const EDGE_MARGIN: f64 = 20.0;
 /// How long sitting down and standing up take, in seconds.
@@ -32,8 +30,8 @@ pub const SETTLE: f32 = 0.6;
 enum State {
     /// Idle until this time.
     Idle(f32),
-    /// Sitting until this time.
-    Sit(f32),
+    /// Sitting, until a drag lifts her.
+    Sit,
     /// Playing idle action `clip` until this time.
     Act { until: f32, clip: usize },
     /// Walking: `dir` is -1 towards the left and 1 towards the right, `left` is how many pixels remain, and `since` is when she started or last resumed.
@@ -105,12 +103,11 @@ impl Behaviour {
     }
 
     /**
-    Starts over from `stance`, which something else put her in: sitting stays seated for a while, anything
-    else idles.
+    Starts over from `stance`, which something else put her in: sitting stays seated, anything else idles.
     */
     pub fn reset(&mut self, stance: Stance) {
         self.state = if stance == Stance::Sit {
-            State::Sit(self.t + self.between(SIT_FOR))
+            State::Sit
         } else {
             State::Idle(self.t + self.between(IDLE))
         };
@@ -131,7 +128,7 @@ impl Behaviour {
             An idle action fades out and carries on after.
             */
             return match &mut self.state {
-                State::Sit(_) => still(Stance::Sit),
+                State::Sit => still(Stance::Sit),
                 State::Move { since, .. } => {
                     *since = self.t;
                     still(rest)
@@ -144,11 +141,7 @@ impl Behaviour {
         match self.state {
             State::Idle(until) if t >= until => self.choose(ctx),
             State::Idle(_) => still(rest),
-            State::Sit(until) if t >= until => {
-                self.state = State::Idle(t + self.between(IDLE));
-                still(rest)
-            }
-            State::Sit(_) => still(Stance::Sit),
+            State::Sit => still(Stance::Sit),
             State::Act { until, .. } if t >= until => {
                 self.state = State::Idle(t + self.between(IDLE));
                 still(rest)
@@ -177,8 +170,8 @@ impl Behaviour {
     }
 
     /**
-    Idling is over: on a bottom edge walk, play an idle action or sit; in mid-air play an idle action; on any
-    other edge keep holding on.
+    Idling is over: on a bottom edge walk or play an idle action; in mid-air play an idle action; on any other
+    edge keep holding on.
     */
     fn choose(&mut self, ctx: &Ctx) -> Step {
         let t = self.t;
@@ -186,11 +179,7 @@ impl Behaviour {
         match ctx.edge {
             None => return self.act(rest(ctx.edge)),
             Some(Edge::Bottom) if r < WALK_SHARE => {}
-            Some(Edge::Bottom) if r < WALK_SHARE + ACT_SHARE => return self.act(Stance::Stand),
-            Some(Edge::Bottom) => {
-                self.state = State::Sit(t + self.between(SIT_FOR));
-                return still(Stance::Sit);
-            }
+            Some(Edge::Bottom) => return self.act(Stance::Stand),
             Some(_) => {
                 self.state = State::Idle(t + self.between(IDLE));
                 return still(rest(ctx.edge));
@@ -247,21 +236,34 @@ mod tests {
     }
 
     #[test]
-    fn walks_acts_and_sits_in_their_shares() {
+    fn walks_and_acts_in_their_shares() {
         let n = 3000;
-        let (mut walks, mut acts) = (0, 0);
+        let mut walks = 0;
         for seed in 0..n {
             let mut b = Behaviour::new(seed, PPM, ACTIONS);
             match b.update(IDLE.1 + 0.1, &bottom(1000.0, 2000.0)) {
                 Step { stance: Stance::Walk(_), .. } => walks += 1,
-                Step { stance: Stance::Stand, action: Some(_), .. } => acts += 1,
-                Step { stance: Stance::Sit, .. } => {}
+                Step { stance: Stance::Stand, action: Some(_), .. } => {}
                 s => panic!("{s:?}"),
             }
         }
-        let share = |k: i32| k as f32 / n as f32;
-        assert!((share(walks) - WALK_SHARE).abs() < 0.04, "{}", share(walks));
-        assert!((share(acts) - ACT_SHARE).abs() < 0.04, "{}", share(acts));
+        let share = walks as f32 / n as f32;
+        assert!((share - WALK_SHARE).abs() < 0.04, "{share}");
+    }
+
+    #[test]
+    fn standing_never_sits_and_seated_stays() {
+        let mut b = Behaviour::new(9, PPM, ACTIONS);
+        let mut x = 1000.0;
+        for _ in 0..60 * 600 {
+            let step = b.update(DT, &bottom(x, 2000.0));
+            assert_ne!(step.stance, Stance::Sit);
+            x += step.moved;
+        }
+        b.reset(Stance::Sit);
+        for _ in 0..60 * 600 {
+            assert_eq!(b.update(DT, &bottom(x, 2000.0)), still(Stance::Sit));
+        }
     }
 
     #[test]
