@@ -3,8 +3,8 @@ use std::collections::HashSet;
 use glam::Vec3;
 
 use crate::{
-    model::Model,
-    skeleton::{Pose, Skeleton, World, skin_vertices},
+    avatar::model::Model,
+    avatar::skeleton::{Pose, Skeleton, World, skin_vertices},
 };
 
 /// Capsules from a humanoid bone to its child bone.
@@ -128,7 +128,7 @@ pub fn build(model: &Model, sk: &Skeleton, base: &Pose) -> Vec<Collider> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{animation::base_pose, model::keqing};
+    use crate::{motion::animation::base_pose, avatar::model::keqing};
 
     #[test]
     fn keqing_colliders() {

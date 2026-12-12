@@ -5,8 +5,8 @@ use std::collections::HashSet;
 use glam::{Affine3A, Quat, Vec2, Vec3};
 
 use crate::{
-    model::Model,
-    skeleton::{Pose, Skeleton, skin_vertices},
+    avatar::model::Model,
+    avatar::skeleton::{Pose, Skeleton, skin_vertices},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -459,7 +459,7 @@ pub fn apply_lean(sk: &Skeleton, pose: &mut Pose, waist: Vec3, lean: Vec2, limbs
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{animation::base_pose, model::keqing};
+    use crate::{motion::animation::base_pose, avatar::model::keqing};
 
     fn setup() -> (Model, Skeleton, Pose) {
         let m = keqing();

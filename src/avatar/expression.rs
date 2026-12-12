@@ -1,4 +1,4 @@
-use crate::model::Expression;
+use crate::avatar::model::Expression;
 
 /// Per mesh, the active morph targets and their weights.
 pub type MorphWeights = Vec<Vec<(usize, f32)>>;
@@ -167,7 +167,7 @@ impl Face {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::Bind;
+    use crate::avatar::model::Bind;
 
     fn expr(name: &str, binds: &[(usize, f32)]) -> Expression {
         Expression { name: name.into(), binds: binds.iter().map(|&(target, weight)| Bind { mesh: 0, target, weight }).collect() }

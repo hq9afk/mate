@@ -16,10 +16,10 @@ use wayland_client::{
 };
 
 use crate::{
-    app::{App, PetSurface},
-    geometry::{Rect, area_at},
+    shell::app::{App, PetSurface},
+    desktop::geometry::{Rect, area_at},
     render::WaylandHandles,
-    stance::Stance,
+    motion::stance::Stance,
 };
 
 /// Every output with its logical rectangle in global coordinates.

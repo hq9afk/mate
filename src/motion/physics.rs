@@ -1,9 +1,9 @@
 use glam::{Quat, Vec3};
 
 use crate::{
-    colliders::{Collider, anchor_bone, closest},
-    model::Model,
-    skeleton::{Pose, Skeleton, World},
+    motion::colliders::{Collider, anchor_bone, closest},
+    avatar::model::Model,
+    avatar::skeleton::{Pose, Skeleton, World},
 };
 
 /// Most a joint may turn away from its base-pose direction, in degrees. `extreme_poses` tilts chains this far.
@@ -275,7 +275,7 @@ impl Physics {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{animation::base_pose, colliders, model::keqing};
+    use crate::{motion::animation::base_pose, motion::colliders, avatar::model::keqing};
 
     fn setup() -> (Model, Skeleton, Pose, Physics) {
         let m = keqing();
@@ -300,8 +300,8 @@ mod tests {
     #[test]
     fn idle_sway_is_not_moving() {
         let (m, sk, base, mut ph) = setup();
-        let stances = crate::animation::Stances::build(&m, &sk, &base, &ph, 64);
-        let a = crate::animation::Animator::new(&sk, &stances, crate::stance::Stance::Stand);
+        let stances = crate::motion::animation::Stances::build(&m, &sk, &base, &ph, 64);
+        let a = crate::motion::animation::Animator::new(&sk, &stances, crate::motion::stance::Stance::Stand);
         // Ten seconds of breathing and sway at 60 frames per second: the hair sways, but idle frames suffice.
         for f in 0..600 {
             ph.step(STEP, &sk.world(&a.pose(&sk, f as f32 / 60.0)));
@@ -368,7 +368,7 @@ mod tests {
     #[test]
     fn sitting_skirt_rests_on_thighs() {
         let (_, sk, base, mut ph) = setup();
-        let sit = crate::stance::stance_pose(&sk, &base, crate::stance::Stance::Sit);
+        let sit = crate::motion::stance::stance_pose(&sk, &base, crate::motion::stance::Stance::Sit);
         let world = sk.world(&sit);
         let bases = ph.stance_bases(&world);
         ph.rebase(&bases);

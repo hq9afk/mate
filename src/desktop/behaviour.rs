@@ -2,10 +2,10 @@
 //! climbs, landing on a bottom edge below. The pointer over her pauses it all.
 
 use crate::{
-    animation::TRANSITION,
-    expression::random,
-    geometry::Edge,
-    stance::{Side, Stance},
+    motion::animation::TRANSITION,
+    avatar::expression::random,
+    desktop::geometry::Edge,
+    motion::stance::{Side, Stance},
 };
 
 /// Seconds she idles before doing something.

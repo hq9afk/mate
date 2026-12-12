@@ -22,16 +22,16 @@ use wayland_client::{
 };
 
 use crate::{
-    animation::{Animator, Stances, TRANSITION},
-    behaviour::{Behaviour, Ctx, SETTLE},
-    expression::Face,
-    geometry::{Edge, Rect, Silhouette, on_edge, outer, stretch},
-    hyprland,
-    physics::Physics,
+    motion::animation::{Animator, Stances, TRANSITION},
+    desktop::behaviour::{Behaviour, Ctx, SETTLE},
+    avatar::expression::Face,
+    desktop::geometry::{Edge, Rect, Silhouette, on_edge, outer, stretch},
+    desktop::hyprland,
+    motion::physics::Physics,
     render::{Renderer, Target},
-    skeleton::Skeleton,
-    stance::{Side, Stance},
-    surface::{output_areas, set_margin},
+    avatar::skeleton::Skeleton,
+    motion::stance::{Side, Stance},
+    shell::surface::{output_areas, set_margin},
 };
 
 /// How far in front of her head, in metres, the cursor is imagined. Smaller makes her turn more readily.

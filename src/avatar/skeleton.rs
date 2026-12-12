@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use glam::{Affine3A, Mat4, Quat, Vec3};
 
-use crate::model::{Joint, Mesh, Model, Node};
+use crate::avatar::model::{Joint, Mesh, Model, Node};
 
 /// Bone rotations for one frame.
 ///
@@ -173,7 +173,7 @@ pub fn skin_vertices(model: &Model, joints: &[Mat4], morphs: Option<&[Vec<(usize
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{animation::base_pose, model::keqing};
+    use crate::{motion::animation::base_pose, avatar::model::keqing};
 
     fn bounds(points: &[Vec3]) -> (Vec3, Vec3) {
         points.iter().fold((Vec3::MAX, Vec3::MIN), |(lo, hi), &p| (lo.min(p), hi.max(p)))

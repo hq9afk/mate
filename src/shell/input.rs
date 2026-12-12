@@ -10,12 +10,12 @@ use wayland_client::{
 use std::time::Instant;
 
 use crate::{
-    animation::TRANSITION,
-    app::{App, Drag, SIT_SNAP, SNAP, SNAP_HOLD, UNSNAP, UNSNAP_COOLDOWN, edge_stance},
-    geometry::{Edge, Rect, area_at, lands, on_edge, outer, snap},
-    hyprland,
-    stance::Stance,
-    surface::output_areas,
+    motion::animation::TRANSITION,
+    shell::app::{App, Drag, SIT_SNAP, SNAP, SNAP_HOLD, UNSNAP, UNSNAP_COOLDOWN, edge_stance},
+    desktop::geometry::{Edge, Rect, area_at, lands, on_edge, outer, snap},
+    desktop::hyprland,
+    motion::stance::Stance,
+    shell::surface::output_areas,
 };
 
 /// `BTN_LEFT` from `linux/input-event-codes.h`.

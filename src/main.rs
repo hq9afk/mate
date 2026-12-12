@@ -1,17 +1,8 @@
-mod animation;
-mod app;
-mod behaviour;
-mod colliders;
-mod expression;
-mod geometry;
-mod hyprland;
-mod input;
-mod model;
-mod physics;
+mod avatar;
+mod desktop;
+mod motion;
 mod render;
-mod skeleton;
-mod stance;
-mod surface;
+mod shell;
 
 use std::{
     ffi::c_void,
@@ -25,16 +16,20 @@ use smithay_client_toolkit::{
 };
 use wayland_client::{Connection, globals::registry_queue_init};
 
-use animation::{Animator, Stances, base_pose};
-use app::App;
-use behaviour::Behaviour;
-use expression::Face;
-use geometry::{Edge, on_edge, stretches};
-use model::Model;
-use physics::Physics;
+use avatar::{expression::Face, model::Model, skeleton::Skeleton};
+use desktop::{
+    behaviour::Behaviour,
+    geometry::{Edge, on_edge, stretches},
+    hyprland,
+};
+use motion::{
+    animation::{Animator, Stances, base_pose},
+    colliders,
+    physics::Physics,
+    stance::Stance,
+};
 use render::{Renderer, WaylandHandles};
-use skeleton::Skeleton;
-use stance::Stance;
+use shell::{app::App, surface};
 
 /// Character height in logical pixels.
 const CHARACTER_HEIGHT: f64 = 500.0;

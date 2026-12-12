@@ -3,12 +3,12 @@ use std::f32::consts::TAU;
 use glam::{Quat, Vec2, Vec3};
 
 use crate::{
-    expression::morph_weights,
-    model::Model,
-    physics::Physics,
-    geometry::Silhouette,
-    skeleton::{Pose, Skeleton, skin_vertex, skin_vertices},
-    stance::{ARM_LIMIT, Gait, LEAN_LIMIT, LEG_LIMIT, Stance, Sway, apply_lean, contact, cycle, stance_pose},
+    avatar::expression::morph_weights,
+    avatar::model::Model,
+    motion::physics::Physics,
+    desktop::geometry::Silhouette,
+    avatar::skeleton::{Pose, Skeleton, skin_vertex, skin_vertices},
+    motion::stance::{ARM_LIMIT, Gait, LEAN_LIMIT, LEG_LIMIT, Stance, Sway, apply_lean, contact, cycle, stance_pose},
 };
 
 const HEAD_YAW_LIMIT: f32 = 45.0;
@@ -474,7 +474,7 @@ impl Animator {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{behaviour::SETTLE, colliders, model::keqing, physics::Physics, stance::Side};
+    use crate::{desktop::behaviour::SETTLE, motion::colliders, avatar::model::keqing, motion::physics::Physics, motion::stance::Side};
 
     fn setup() -> (Model, Skeleton, Physics, Stances) {
         let m = keqing();

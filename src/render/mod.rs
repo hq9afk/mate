@@ -5,8 +5,8 @@ use raw_window_handle::{RawDisplayHandle, RawWindowHandle, WaylandDisplayHandle,
 use wgpu::util::DeviceExt;
 
 use crate::{
-    expression::MAX_ACTIVE,
-    model::{AlphaMode, Image, Model},
+    avatar::expression::MAX_ACTIVE,
+    avatar::model::{AlphaMode, Image, Model},
 };
 
 const SAMPLES: u32 = 4;
