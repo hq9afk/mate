@@ -73,8 +73,8 @@ mod tests {
         assert_eq!(Saved::parse(&s.to_json()), Some(s.clone()));
         let old = r#"{"output": "DP-3", "waist": [2600.0, 0.0], "attached": true, "stance": "Sit"}"#;
         assert_eq!(Saved::parse(old), Some(Saved { zoom: 1.0, ..s.clone() }));
-        let cling = Saved { stance: Stance::Cling(Side::Left), ..s.clone() };
-        assert_eq!(Saved::parse(&cling.to_json()), Some(cling));
+        // Clinging to a side edge is gone; files from before still name it.
+        assert_eq!(Saved::parse(&s.to_json().replace("Sit", "Cling(Left)")), None);
         let walking = Saved { stance: Stance::Walk(Side::Left), ..s };
         assert_eq!(Saved::parse(&walking.to_json()), None);
         assert_eq!(Saved::parse("not json"), None);

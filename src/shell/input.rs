@@ -11,8 +11,8 @@ use std::time::Instant;
 
 use crate::{
     motion::animation::TRANSITION,
-    shell::app::{App, DRAG_LOCK, Drag, NOTCH, SIT_SNAP, SNAP, SNAP_HOLD, UNSNAP, UNSNAP_COOLDOWN, ZOOM_STEP, edge_stance},
-    desktop::geometry::{Edge, Rect, area_at, lands, on_edge, outer, snap},
+    shell::app::{App, DRAG_LOCK, Drag, NOTCH, SIT_SNAP, SNAP, SNAP_HOLD, UNSNAP, UNSNAP_COOLDOWN, ZOOM_STEP},
+    desktop::geometry::{Rect, area_at, lands, on_edge, outer, snap},
     desktop::hyprland,
     motion::stance::Stance,
     shell::surface::output_areas,
@@ -87,9 +87,9 @@ impl PointerHandler for App {
                     self.drag = Some(Drag { offset, since: Instant::now(), released: false });
                     self.carry = (0.0, 0.0);
                     // Seated, she slides along her edge and lifts only once pulled `UNSNAP` up off it.
-                    let seated = self.animator.stance() == Stance::Sit && self.attached.is_some_and(|(e, _)| e == Edge::Bottom);
+                    let seated = self.animator.stance() == Stance::Sit && self.attached.is_some();
                     if seated {
-                        self.attached = Some((Edge::Bottom, (gx, gy)));
+                        self.attached = Some((gx, gy));
                     } else {
                         self.attached = None;
                         self.set_stance(Stance::Lifted, TRANSITION);
@@ -130,41 +130,29 @@ impl App {
         let areas: Vec<Rect> = outputs.iter().map(|(_, a)| *a).collect();
         let Some(i) = area_at(&areas, cursor.0, cursor.1) else { return };
 
-        if let Some((edge, at)) = self.attached {
-            let along = match edge {
-                Edge::Bottom => free.0 + waist.0,
-                Edge::Left | Edge::Right => free.1 + waist.1,
-            };
-            let pulled = match edge {
-                Edge::Bottom => cursor.1 < at.1 - UNSNAP,
-                Edge::Left => cursor.0 > at.0 + UNSNAP,
-                Edge::Right => cursor.0 < at.0 - UNSNAP,
-            };
+        if let Some(at) = self.attached {
+            let pulled = cursor.1 < at.1 - UNSNAP;
             let on_output = self.pet.as_ref().is_some_and(|p| p.output == outputs[i].0);
-            if pulled || !on_output || !outer(&areas, i, edge, along) {
+            if pulled || !on_output || !outer(&areas, i, free.0 + waist.0) {
                 self.attached = None;
                 self.unsnapped = Some(Instant::now());
                 self.set_stance(Stance::Lifted, TRANSITION);
             }
         } else if held >= SNAP_HOLD && self.unsnapped.is_none_or(|t| t.elapsed() >= UNSNAP_COOLDOWN) {
             let seat = self.px(self.stances.lifted_seat);
-            let body = self.outline_rect(Stance::Lifted);
-            let body = Rect { x: free.0 + body.x, y: free.1 + body.y, ..body };
-            if let Some(edge) = snap(&areas, i, (free.0 + seat.0, free.1 + seat.1), body, SIT_SNAP) {
-                self.attached = Some((edge, cursor));
-                self.set_stance(edge_stance(edge), TRANSITION);
+            if snap(&areas, i, (free.0 + seat.0, free.1 + seat.1), SIT_SNAP) {
+                self.attached = Some(cursor);
+                self.set_stance(Stance::Sit, TRANSITION);
             }
         }
 
-        let origin = match self.attached {
-            Some((edge, _)) => {
-                // Settled in her edge's stance, by her live contact (a sit clip's seat), else by the stance's.
-                let stance = edge_stance(edge);
-                let settled = self.animator.stance() == stance && self.animator.eased() >= 1.0;
-                let contact = self.px(if settled { self.animator.contact() } else { self.stances.contacts[stance.index()] });
-                on_edge(areas[i], edge, contact, free)
-            }
-            None => free,
+        let origin = if self.attached.is_some() {
+            // Settled seated, by her live contact (a sit clip's seat), else by the stance's.
+            let settled = self.animator.stance() == Stance::Sit && self.animator.eased() >= 1.0;
+            let contact = self.px(if settled { self.animator.contact() } else { self.stances.contacts[Stance::Sit.index()] });
+            on_edge(areas[i], contact, free)
+        } else {
+            free
         };
         self.move_to(qh, cursor, origin);
     }
@@ -196,14 +184,14 @@ impl App {
         let lands_on_edge = lands(&areas, i, (origin.0 + feet.0, origin.1 + feet.1), SNAP);
         self.set_stance(Stance::Stand, TRANSITION);
         let placed = if lands_on_edge {
-            on_edge(areas[i], Edge::Bottom, self.px(self.stances.contacts[Stance::Stand.index()]), origin)
+            on_edge(areas[i], self.px(self.stances.contacts[Stance::Stand.index()]), origin)
         } else {
             origin
         };
         self.move_to(qh, (origin.0 + waist.0, origin.1 + waist.1), placed);
         // Attached only now, so the move still keeps her inside her output.
         if lands_on_edge {
-            self.attached = Some((Edge::Bottom, (0.0, 0.0)));
+            self.attached = Some((0.0, 0.0));
         }
     }
 }

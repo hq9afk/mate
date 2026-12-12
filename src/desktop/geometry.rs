@@ -34,53 +34,32 @@ pub fn area_at(areas: &[Rect], px: f64, py: f64) -> Option<usize> {
     (0..areas.len()).min_by(|&a, &b| areas[a].distance_sq(px, py).total_cmp(&areas[b].distance_sq(px, py)))
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Edge {
-    Bottom,
-    Left,
-    Right,
+/**
+Whether `areas[i]`'s bottom edge at `x` is an outer edge of the desktop there: on the edge, with no other area
+just below it.
+*/
+pub fn outer(areas: &[Rect], i: usize, x: f64) -> bool {
+    let a = areas[i];
+    let on = x >= a.x && x < a.x + a.w;
+    on && !areas.iter().enumerate().any(|(j, b)| j != i && b.contains(x, a.y + a.h + 0.5))
 }
 
 /**
-Whether `areas[i]`'s `edge` at `along` (`x` for the bottom, `y` for the sides) is an outer edge of the
-desktop there: on the edge, with no other area just past it.
+The outer stretches of `areas[i]`'s bottom edge, as `(start, end)` in `x`, in order: the edge less every part
+another area lies just below.
 */
-pub fn outer(areas: &[Rect], i: usize, edge: Edge, along: f64) -> bool {
+pub fn stretches(areas: &[Rect], i: usize) -> Vec<(f64, f64)> {
     let a = areas[i];
-    let (px, py) = match edge {
-        Edge::Bottom => (along, a.y + a.h + 0.5),
-        Edge::Left => (a.x - 0.5, along),
-        Edge::Right => (a.x + a.w + 0.5, along),
-    };
-    let on = match edge {
-        Edge::Bottom => along >= a.x && along < a.x + a.w,
-        Edge::Left | Edge::Right => along >= a.y && along < a.y + a.h,
-    };
-    on && !areas.iter().enumerate().any(|(j, b)| j != i && b.contains(px, py))
-}
-
-/**
-The outer stretches of `areas[i]`'s `edge`, as `(start, end)` along it, in order: the edge less every part
-another area lies just past.
-*/
-pub fn stretches(areas: &[Rect], i: usize, edge: Edge) -> Vec<(f64, f64)> {
-    let a = areas[i];
-    let (lo, hi) = match edge {
-        Edge::Bottom => (a.x, a.x + a.w),
-        Edge::Left | Edge::Right => (a.y, a.y + a.h),
-    };
+    let (lo, hi) = (a.x, a.x + a.w);
+    let line = a.y + a.h + 0.5;
     let mut cuts: Vec<(f64, f64)> = areas
         .iter()
         .enumerate()
         .filter(|&(j, _)| j != i)
         .filter_map(|(_, b)| {
-            // The line just past the edge, and the span of `b` along it if `b` covers that line.
-            let (line, b0, b1, s0, s1) = match edge {
-                Edge::Bottom => (a.y + a.h + 0.5, b.y, b.y + b.h, b.x, b.x + b.w),
-                Edge::Left => (a.x - 0.5, b.x, b.x + b.w, b.y, b.y + b.h),
-                Edge::Right => (a.x + a.w + 0.5, b.x, b.x + b.w, b.y, b.y + b.h),
-            };
-            (line >= b0 && line < b1 && s1 > lo && s0 < hi).then_some((s0.max(lo), s1.min(hi)))
+            // The span of `b` along the line just below the edge, if `b` covers that line.
+            let (s0, s1) = (b.x, b.x + b.w);
+            (line >= b.y && line < b.y + b.h && s1 > lo && s0 < hi).then_some((s0.max(lo), s1.min(hi)))
         })
         .collect();
     cuts.sort_by(|p, q| p.0.total_cmp(&q.0));
@@ -98,42 +77,26 @@ pub fn stretches(areas: &[Rect], i: usize, edge: Edge) -> Vec<(f64, f64)> {
     out
 }
 
-/// The outer stretch of `areas[i]`'s `edge` that contains `along`, if it is outer there.
-pub fn stretch(areas: &[Rect], i: usize, edge: Edge, along: f64) -> Option<(f64, f64)> {
-    stretches(areas, i, edge).into_iter().find(|&(s, e)| along >= s && along < e)
+/// The outer stretch of `areas[i]`'s bottom edge that contains `x`, if it is outer there.
+pub fn stretch(areas: &[Rect], i: usize, x: f64) -> Option<(f64, f64)> {
+    stretches(areas, i).into_iter().find(|&(s, e)| x >= s && x < e)
 }
 
-/**
-The outer edge of `areas[i]` she attaches to while held, if any is within `reach`: the bottom by her `seat`,
-then the sides by her `body`'s outline, all in global pixels.
-*/
-pub fn snap(areas: &[Rect], i: usize, seat: (f64, f64), body: Rect, reach: f64) -> Option<Edge> {
+/// Whether she attaches to the outer bottom edge of `areas[i]` while held: her `seat` is within `reach`, in global pixels.
+pub fn snap(areas: &[Rect], i: usize, seat: (f64, f64), reach: f64) -> bool {
     let a = areas[i];
-    let cy = body.y + body.h / 2.0;
-    if seat.1 >= a.y + a.h - reach && outer(areas, i, Edge::Bottom, seat.0) {
-        Some(Edge::Bottom)
-    } else if body.x <= a.x + reach && outer(areas, i, Edge::Left, cy) {
-        Some(Edge::Left)
-    } else if body.x + body.w >= a.x + a.w - reach && outer(areas, i, Edge::Right, cy) {
-        Some(Edge::Right)
-    } else {
-        None
-    }
+    seat.1 >= a.y + a.h - reach && outer(areas, i, seat.0)
 }
 
 /// Whether her `feet`, in global pixels, land on an outer bottom edge of `areas[i]` within `reach`.
 pub fn lands(areas: &[Rect], i: usize, feet: (f64, f64), reach: f64) -> bool {
     let a = areas[i];
-    (feet.1 - (a.y + a.h)).abs() <= reach && outer(areas, i, Edge::Bottom, feet.0)
+    (feet.1 - (a.y + a.h)).abs() <= reach && outer(areas, i, feet.0)
 }
 
-/// `origin`, moved across `edge` of `area` so the surface point `contact` (pixels from the origin) is on it.
-pub fn on_edge(area: Rect, edge: Edge, contact: (f64, f64), origin: (f64, f64)) -> (f64, f64) {
-    match edge {
-        Edge::Bottom => (origin.0, area.y + area.h - contact.1),
-        Edge::Left => (area.x - contact.0, origin.1),
-        Edge::Right => (area.x + area.w - contact.0, origin.1),
-    }
+/// `origin`, moved up or down so the surface point `contact` (pixels from the origin) is on `area`'s bottom edge.
+pub fn on_edge(area: Rect, contact: (f64, f64), origin: (f64, f64)) -> (f64, f64) {
+    (origin.0, area.y + area.h - contact.1)
 }
 
 /**
@@ -177,7 +140,7 @@ impl Silhouette {
 
 #[cfg(test)]
 mod tests {
-    use super::{Edge, Rect, Silhouette, area_at, lands, on_edge, outer, snap, stretch, stretches};
+    use super::{Rect, Silhouette, area_at, lands, on_edge, outer, snap, stretch, stretches};
 
     #[test]
     fn silhouette_bands() {
@@ -243,51 +206,40 @@ mod tests {
     #[test]
     fn outer_edges() {
         // DP-3's bottom is inner above HDMI-A-1 and outer elsewhere.
-        assert!(!outer(&LAYOUT, 0, Edge::Bottom, 100.0));
-        assert!(outer(&LAYOUT, 0, Edge::Bottom, -100.0));
-        assert!(outer(&LAYOUT, 0, Edge::Bottom, 2500.0));
-        // DP-3's right edge meets DP-1 on DP-1's height only.
-        assert!(!outer(&LAYOUT, 0, Edge::Right, -1000.0));
-        assert!(outer(&LAYOUT, 0, Edge::Right, -500.0));
-        assert!(!outer(&LAYOUT, 1, Edge::Left, -1000.0));
-        assert!(outer(&LAYOUT, 2, Edge::Left, 500.0));
+        assert!(!outer(&LAYOUT, 0, 100.0));
+        assert!(outer(&LAYOUT, 0, -100.0));
+        assert!(outer(&LAYOUT, 0, 2500.0));
         // Off the edge's own span.
-        assert!(!outer(&LAYOUT, 2, Edge::Bottom, 2500.0));
+        assert!(!outer(&LAYOUT, 2, 2500.0));
     }
 
     #[test]
     fn outer_stretches() {
-        // DP-3's bottom splits around HDMI-A-1; its right side is outer below DP-1.
-        assert_eq!(stretches(&LAYOUT, 0, Edge::Bottom), [(-1600.0, 0.0), (1920.0, 3520.0)]);
-        assert_eq!(stretch(&LAYOUT, 0, Edge::Bottom, 2500.0), Some((1920.0, 3520.0)));
-        assert_eq!(stretch(&LAYOUT, 0, Edge::Bottom, 100.0), None);
-        assert_eq!(stretches(&LAYOUT, 0, Edge::Right), [(-758.0, 0.0)]);
-        // HDMI-A-1's left side is one stretch.
-        assert_eq!(stretches(&LAYOUT, 2, Edge::Left), [(0.0, 1080.0)]);
+        // DP-3's bottom splits around HDMI-A-1.
+        assert_eq!(stretches(&LAYOUT, 0), [(-1600.0, 0.0), (1920.0, 3520.0)]);
+        assert_eq!(stretch(&LAYOUT, 0, 2500.0), Some((1920.0, 3520.0)));
+        assert_eq!(stretch(&LAYOUT, 0, 100.0), None);
         // Stretches agree with `outer`.
-        for (i, edge) in [(0, Edge::Bottom), (0, Edge::Right), (1, Edge::Left), (2, Edge::Left)] {
-            for along in (-2000..7000).step_by(37).map(f64::from) {
-                assert_eq!(stretch(&LAYOUT, i, edge, along).is_some(), outer(&LAYOUT, i, edge, along), "{i} {edge:?} {along}");
+        for i in 0..LAYOUT.len() {
+            for x in (-2000..7000).step_by(37).map(f64::from) {
+                assert_eq!(stretch(&LAYOUT, i, x).is_some(), outer(&LAYOUT, i, x), "{i} {x}");
             }
         }
     }
 
     #[test]
-    fn snap_by_edge_and_priority() {
-        let body = |x: f64, y: f64| Rect { x, y, w: 200.0, h: 300.0 };
-        // HDMI-A-1: seat near the bottom, body near a side, then near the top, which never attaches.
-        assert_eq!(snap(&LAYOUT, 2, (500.0, 1070.0), body(400.0, 800.0), 24.0), Some(Edge::Bottom));
-        assert_eq!(snap(&LAYOUT, 2, (500.0, 1000.0), body(400.0, 700.0), 24.0), None);
-        assert_eq!(snap(&LAYOUT, 2, (100.0, 600.0), body(10.0, 300.0), 24.0), Some(Edge::Left));
-        assert_eq!(snap(&LAYOUT, 2, (1800.0, 600.0), body(1710.0, 300.0), 24.0), Some(Edge::Right));
-        assert_eq!(snap(&LAYOUT, 2, (500.0, 300.0), body(400.0, 5.0), 24.0), None);
-        // Bottom-left corner: bottom wins.
-        assert_eq!(snap(&LAYOUT, 2, (100.0, 1070.0), body(0.0, 780.0), 24.0), Some(Edge::Bottom));
-        // DP-3's top is outer but never attaches; in its corner the left side does.
-        assert_eq!(snap(&LAYOUT, 0, (500.0, -1000.0), body(400.0, -1430.0), 24.0), None);
-        assert_eq!(snap(&LAYOUT, 0, (-1500.0, -1000.0), body(-1600.0, -1430.0), 24.0), Some(Edge::Left));
+    fn snap_only_to_bottom() {
+        // HDMI-A-1: seat near the bottom, then near a side or the top, which never attach.
+        assert!(snap(&LAYOUT, 2, (500.0, 1070.0), 24.0));
+        assert!(!snap(&LAYOUT, 2, (500.0, 1000.0), 24.0));
+        assert!(!snap(&LAYOUT, 2, (10.0, 600.0), 24.0));
+        assert!(!snap(&LAYOUT, 2, (1910.0, 600.0), 24.0));
+        assert!(!snap(&LAYOUT, 2, (500.0, 5.0), 24.0));
+        // DP-3's top and left side are outer but never attach.
+        assert!(!snap(&LAYOUT, 0, (500.0, -1000.0), 24.0));
+        assert!(!snap(&LAYOUT, 0, (-1500.0, -1000.0), 24.0));
         // Above HDMI-A-1, DP-3's bottom is inner.
-        assert_eq!(snap(&LAYOUT, 0, (500.0, -10.0), body(400.0, -300.0), 24.0), None);
+        assert!(!snap(&LAYOUT, 0, (500.0, -10.0), 24.0));
     }
 
     #[test]
@@ -296,9 +248,7 @@ mod tests {
         assert!(!lands(&LAYOUT, 2, (500.0, 1030.0), 40.0));
         assert!(!lands(&LAYOUT, 0, (500.0, -10.0), 40.0));
         let contact = (150.0, 480.0);
-        let o = on_edge(HDMI, Edge::Bottom, contact, (300.0, 555.0));
+        let o = on_edge(HDMI, contact, (300.0, 555.0));
         assert_eq!((o.0, o.1 + contact.1), (300.0, 1080.0));
-        let o = on_edge(HDMI, Edge::Right, contact, (300.0, 555.0));
-        assert_eq!((o.0 + contact.0, o.1), (1920.0, 555.0));
     }
 }

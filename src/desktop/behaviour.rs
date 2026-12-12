@@ -1,13 +1,11 @@
 /*!
 What she does by herself when not held: on a bottom edge she idles, walks and plays idle actions; in mid-air she
-idles and plays idle actions; on any other edge she holds on and idles. Seated, which only a drag does, she stays
-seated. The pointer over her pauses it all.
+idles and plays idle actions. Seated, which only a drag does, she stays seated. The pointer over her pauses it all.
 */
 
 use crate::{
     motion::animation::{ACTION_FADE, TRANSITION},
     avatar::expression::random,
-    desktop::geometry::Edge,
     motion::stance::{Side, Stance},
 };
 
@@ -40,8 +38,8 @@ enum State {
 
 /// Where she is, as the behaviour needs it.
 pub struct Ctx {
-    /// The edge she is on, or `None` in mid-air.
-    pub edge: Option<Edge>,
+    /// Whether she is on a bottom edge rather than in mid-air.
+    pub attached: bool,
     pub hovered: bool,
     /// Pixels from her outline to each end of the edge's outer stretch: towards its start, then its end.
     pub room: (f64, f64),
@@ -68,15 +66,6 @@ pub struct Behaviour {
     last: Option<usize>,
     /// Logical pixels per metre, kept equal to `App::ppm`.
     pub ppm: f64,
-}
-
-/// The stance she rests in on `edge`, or in mid-air.
-fn rest(edge: Option<Edge>) -> Stance {
-    match edge {
-        None | Some(Edge::Bottom) => Stance::Stand,
-        Some(Edge::Left) => Stance::Cling(Side::Left),
-        Some(Edge::Right) => Stance::Cling(Side::Right),
-    }
 }
 
 /// Walking towards `dir`.
@@ -119,7 +108,7 @@ impl Behaviour {
 
     /// Advances `dt` seconds.
     pub fn update(&mut self, dt: f32, ctx: &Ctx) -> Step {
-        let rest = rest(ctx.edge);
+        let rest = Stance::Stand;
         self.paused = ctx.hovered;
         if ctx.hovered {
             /*
@@ -169,20 +158,13 @@ impl Behaviour {
     }
 
     /**
-    Idling is over: on a bottom edge walk or play an idle action; in mid-air play an idle action; on any other
-    edge keep holding on.
+    Idling is over: on a bottom edge walk or play an idle action; in mid-air play an idle action.
     */
     fn choose(&mut self, ctx: &Ctx) -> Step {
         let t = self.t;
         let r = random(&mut self.rng);
-        match ctx.edge {
-            None => return self.act(rest(ctx.edge)),
-            Some(Edge::Bottom) if r < WALK_SHARE => {}
-            Some(Edge::Bottom) => return self.act(Stance::Stand),
-            Some(_) => {
-                self.state = State::Idle(t + self.between(IDLE));
-                return still(rest(ctx.edge));
-            }
+        if !ctx.attached || r >= WALK_SHARE {
+            return self.act(Stance::Stand);
         }
         let range = WALK_DISTANCE;
         let room = ((ctx.room.0 - EDGE_MARGIN).max(0.0), (ctx.room.1 - EDGE_MARGIN).max(0.0));
@@ -196,7 +178,7 @@ impl Behaviour {
         let left = want.min(ahead(dir));
         if left < 1.0 {
             self.state = State::Idle(t + self.between(IDLE));
-            return still(rest(ctx.edge));
+            return still(Stance::Stand);
         }
         self.state = State::Move { dir, left, since: t };
         still(walk(dir))
@@ -231,7 +213,7 @@ mod tests {
 
     /// She stands at `x` on a bottom edge from 0 to `end`, with no width of her own.
     fn bottom(x: f64, end: f64) -> Ctx {
-        Ctx { edge: Some(Edge::Bottom), hovered: false, room: (x, end - x) }
+        Ctx { attached: true, hovered: false, room: (x, end - x) }
     }
 
     #[test]
@@ -267,7 +249,7 @@ mod tests {
 
     #[test]
     fn mid_air_acts_without_repeats() {
-        let mid_air = Ctx { edge: None, hovered: false, room: (0.0, 0.0) };
+        let mid_air = Ctx { attached: false, hovered: false, room: (0.0, 0.0) };
         let mut b = Behaviour::new(11, PPM, ACTIONS);
         let mut started = Vec::new();
         let mut last = None;
@@ -289,7 +271,7 @@ mod tests {
     fn hover_fades_an_action_and_resumes_it() {
         let mut b = Behaviour::new(5, PPM, ACTIONS);
         b.state = State::Act { until: 5.0, clip: 4 };
-        let ctx = |hovered| Ctx { edge: Some(Edge::Bottom), hovered, room: (1000.0, 1000.0) };
+        let ctx = |hovered| Ctx { attached: true, hovered, room: (1000.0, 1000.0) };
         assert_eq!(b.update(DT, &ctx(false)).action, Some(4));
         for _ in 0..600 {
             assert_eq!(b.update(DT, &ctx(true)).action, None);
@@ -340,14 +322,5 @@ mod tests {
         }
         assert!((x - paused_at - left).abs() < 0.5 + 1e-9, "{x} {paused_at} {left}");
         assert!((x - 800.0).abs() < 0.5 + 1e-9, "{x}");
-    }
-
-    #[test]
-    fn side_edges_only_idle() {
-        let mut b = Behaviour::new(3, PPM, ACTIONS);
-        let ctx = Ctx { edge: Some(Edge::Left), hovered: false, room: (500.0, 500.0) };
-        for _ in 0..60 * 120 {
-            assert_eq!(b.update(DT, &ctx), still(Stance::Cling(Side::Left)));
-        }
     }
 }

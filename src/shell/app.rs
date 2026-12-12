@@ -25,11 +25,11 @@ use crate::{
     avatar::expression::Face,
     avatar::skeleton::Skeleton,
     desktop::behaviour::{Behaviour, Ctx, SETTLE},
-    desktop::geometry::{Edge, Rect, Silhouette, on_edge, stretch},
+    desktop::geometry::{Rect, Silhouette, on_edge, stretch},
     desktop::hyprland,
     motion::animation::{Animator, Stances, TRANSITION},
     motion::physics::Physics,
-    motion::stance::{Side, Stance},
+    motion::stance::Stance,
     render::{Renderer, Target},
     shell::saved::Saved,
     shell::surface::{output_areas, set_margin},
@@ -57,15 +57,6 @@ pub const ZOOM_STEP: f64 = 0.1;
 pub const NOTCH: f64 = 15.0;
 pub const ZOOM_MIN: f64 = 0.5;
 pub const ZOOM_MAX: f64 = 2.0;
-
-/// The stance she takes on an edge.
-pub fn edge_stance(edge: Edge) -> Stance {
-    match edge {
-        Edge::Bottom => Stance::Sit,
-        Edge::Left => Stance::Cling(Side::Left),
-        Edge::Right => Stance::Cling(Side::Right),
-    }
-}
 
 /// Shortest a drag lasts, as Mate Engine's `dragLockTimer`: a quick click still shows her held.
 pub const DRAG_LOCK: Duration = Duration::from_millis(300);
@@ -139,8 +130,8 @@ pub struct App {
     pub behaviour: Behaviour,
 
     pub drag: Option<Drag>,
-    /// The edge she stands, sits or clings on, and where the pointer was when she attached during a drag.
-    pub attached: Option<(Edge, (f64, f64))>,
+    /// Set while she stands or sits on a bottom edge: where the pointer was when she attached during a drag.
+    pub attached: Option<(f64, f64)>,
     /// What rounding the surface's origin to whole pixels left out, so slow moves along an edge add up.
     pub carry: (f64, f64),
     pub unsnapped: Option<Instant>,
@@ -301,7 +292,7 @@ impl App {
     */
     fn save(&mut self) {
         let stance = self.animator.stance();
-        let resting = matches!(stance, Stance::Stand | Stance::Sit | Stance::Cling(_));
+        let resting = matches!(stance, Stance::Stand | Stance::Sit);
         if !resting
             || self.drag.is_some()
             || self.behaviour.moving()
@@ -316,12 +307,8 @@ impl App {
         // With the sub-pixel `carry`, so restarts don't drift by rounding.
         let mut waist = (pet.origin.0 + self.carry.0 + w.0, pet.origin.1 + self.carry.1 + w.1);
         // Across her edge only the edge counts: a sit clip moves her seat, and with it the surface, all the time.
-        let a = pet.area;
-        match self.attached.map(|(e, _)| e) {
-            Some(Edge::Bottom) => waist.1 = a.y + a.h,
-            Some(Edge::Left) => waist.0 = a.x,
-            Some(Edge::Right) => waist.0 = a.x + a.w,
-            None => {}
+        if self.attached.is_some() {
+            waist.1 = pet.area.y + pet.area.h;
         }
         let saved = Saved { output, waist, attached: self.attached.is_some(), stance, zoom: self.zoom };
         if self.saved.as_ref() != Some(&saved) {
@@ -338,23 +325,23 @@ impl App {
         if self.drag.is_some() {
             return 0.0;
         }
-        let edge = self.attached.map(|(e, _)| e);
-        let room = edge.map_or((0.0, 0.0), |e| self.room(e));
-        let step = self.behaviour.update(dt, &Ctx { edge, hovered: self.pointer_local.is_some(), room });
+        let attached = self.attached.is_some();
+        let room = if attached { self.room() } else { (0.0, 0.0) };
+        let step = self.behaviour.update(dt, &Ctx { attached, hovered: self.pointer_local.is_some(), room });
         if step.action.is_some() && !self.animator.acting() {
-            log::debug!("idle action {:?} on {edge:?}", step.action);
+            log::debug!("idle action {:?}, attached {attached}", step.action);
         }
         self.animator.act(step.action);
         if step.stance != self.animator.stance() {
-            log::debug!("{:?} to {:?} on {edge:?}", self.animator.stance(), step.stance);
+            log::debug!("{:?} to {:?}, attached {attached}", self.animator.stance(), step.stance);
         }
         let sitting = self.animator.stance() == Stance::Sit || step.stance == Stance::Sit;
         self.set_stance(step.stance, if sitting { SETTLE } else { TRANSITION });
         step.moved
     }
 
-    /// Pixels from her outline to each end of `edge`'s outer stretch she is on.
-    fn room(&self, edge: Edge) -> (f64, f64) {
+    /// Pixels from her outline to each end of the bottom edge's outer stretch she is on.
+    fn room(&self) -> (f64, f64) {
         let none = (0.0, 0.0);
         let Some(pet) = &self.pet else { return none };
         let outputs = output_areas(&self.output_state);
@@ -363,11 +350,8 @@ impl App {
         let origin = (pet.origin.0 + self.carry.0, pet.origin.1 + self.carry.1);
         let r = self.outline_rect(self.animator.stance());
         let contact = self.px(self.animator.contact());
-        let (lo, hi, along) = match edge {
-            Edge::Bottom => (origin.0 + r.x, origin.0 + r.x + r.w, origin.0 + contact.0),
-            Edge::Left | Edge::Right => (origin.1 + r.y, origin.1 + r.y + r.h, origin.1 + contact.1),
-        };
-        let Some((start, end)) = stretch(&areas, i, edge, along) else { return none };
+        let (lo, hi) = (origin.0 + r.x, origin.0 + r.x + r.w);
+        let Some((start, end)) = stretch(&areas, i, origin.0 + contact.0) else { return none };
         (lo - start, end - hi)
     }
 
@@ -376,14 +360,10 @@ impl App {
     stances.
     */
     fn follow_edge(&mut self, moved: f64) {
-        let (Some((edge, _)), None, Some(pet)) = (self.attached, &self.drag, &self.pet) else { return };
+        let (Some(_), None, Some(pet)) = (self.attached, &self.drag, &self.pet) else { return };
         let old = pet.origin;
-        let mut exact = (old.0 + self.carry.0, old.1 + self.carry.1);
-        match edge {
-            Edge::Bottom => exact.0 += moved,
-            Edge::Left | Edge::Right => exact.1 += moved,
-        }
-        let placed = on_edge(pet.area, edge, self.px(self.animator.contact()), exact);
+        let exact = (old.0 + self.carry.0 + moved, old.1 + self.carry.1);
+        let placed = on_edge(pet.area, self.px(self.animator.contact()), exact);
         let pet = self.pet.as_mut().unwrap();
         if (placed.0.round(), placed.1.round()) != old {
             set_margin(pet, placed);

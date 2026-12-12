@@ -32,19 +32,15 @@ pub enum Stance {
     Lifted,
     /// On a bottom edge, legs over it.
     Sit,
-    /// Holding a side edge.
-    Cling(Side),
     /// Walking along a bottom edge towards a side.
     Walk(Side),
 }
 
 impl Stance {
-    pub const ALL: [Stance; 7] = [
+    pub const ALL: [Stance; 5] = [
         Stance::Stand,
         Stance::Lifted,
         Stance::Sit,
-        Stance::Cling(Side::Left),
-        Stance::Cling(Side::Right),
         Stance::Walk(Side::Left),
         Stance::Walk(Side::Right),
     ];
@@ -153,45 +149,13 @@ pub fn stance_pose(sk: &Skeleton, base: &Pose, stance: Stance) -> Pose {
                 a.turn(&mut pose, foot, k, Quat::from_rotation_x(20f32.to_radians()));
             }
         }
-        Stance::Cling(_) => {
-            // Arms start from the T-pose rather than the lowered base.
-            pose = Pose::default();
-            dangle_legs(&a, &mut pose);
-            for side in ["left", "right"] {
-                let Some(([upper, lower, hand], sx)) = a.limb(side, ["UpperArm", "LowerArm", "Hand"]) else { continue };
-                let (up, fore) = match stance {
-                    // The arm on the edge's side reaches up and out to it; the other reaches across in front.
-                    Stance::Cling(edge) if edge.sign() == sx => (Vec3::new(sx, 0.85, 0.0), Vec3::new(sx, 1.2, 0.0)),
-                    Stance::Cling(edge) => {
-                        let e = edge.sign();
-                        (Vec3::new(e * 0.4, 0.2, 0.9), Vec3::new(e, 0.35, 0.3))
-                    }
-                    _ => unreachable!(),
-                };
-                let t = a.aim(&mut pose, upper, lower, Quat::IDENTITY, up);
-                a.aim(&mut pose, lower, hand, t, fore);
-            }
-        }
     }
     pose
 }
 
-/// Whether `node` is `ancestor` or below it.
-fn under(sk: &Skeleton, mut node: usize, ancestor: usize) -> bool {
-    loop {
-        if node == ancestor {
-            return true;
-        }
-        match sk.parent(node) {
-            Some(p) => node = p,
-            None => return false,
-        }
-    }
-}
-
 /**
-The view-space point of `pose` that meets the edge in `stance`: soles for `Stand`, seat for `Sit`, the outer
-hand for `Cling`, and the waist the pointer holds for `Lifted`.
+The view-space point of `pose` that meets the edge in `stance`: soles for `Stand`, seat for `Sit`, and the
+waist the pointer holds for `Lifted`.
 */
 pub fn contact(model: &Model, sk: &Skeleton, pose: &Pose, stance: Stance) -> Vec3 {
     if stance == Stance::Lifted {
@@ -207,9 +171,7 @@ pub fn contact(model: &Model, sk: &Skeleton, pose: &Pose, stance: Stance) -> Vec
     });
     let springs: HashSet<usize> = model.springs.iter().flat_map(|c| c.joints.iter().map(|j| j.node)).collect();
     let bones = |names: &[&str]| -> Vec<usize> { names.iter().filter_map(|n| sk.bone(n)).collect() };
-    let hands = bones(&["leftHand", "rightHand"]);
     let seat = bones(&["hips", "leftUpperLeg", "rightUpperLeg"]);
-    let on_hand = |n: usize| hands.iter().any(|&h| under(sk, n, h));
     // Seat: hips and thighs with their helper bones, not the skirt or anything below the knees.
     let on_seat = |n: usize| {
         let mut m = n;
@@ -230,7 +192,6 @@ pub fn contact(model: &Model, sk: &Skeleton, pose: &Pose, stance: Stance) -> Vec
     let found = match stance {
         Stance::Stand | Stance::Walk(_) => pick(&|_| true, &|p| p.y),
         Stance::Sit => pick(&on_seat, &|p| p.y),
-        Stance::Cling(side) => pick(&on_hand, &|p| -side.sign() * p.x),
         Stance::Lifted => unreachable!(),
     };
     found.unwrap_or(Vec3::ZERO)
@@ -419,17 +380,6 @@ mod tests {
         }
         let seat = contact(&m, &sk, &sit, Stance::Sit);
         assert!(seat.y < at(&sit, "hips").y && seat.y > at(&sit, "leftFoot").y, "seat {seat}");
-
-        let left = stance_pose(&sk, &base, Stance::Cling(Side::Left));
-        let right = stance_pose(&sk, &base, Stance::Cling(Side::Right));
-        let head = at(&left, "head");
-        for s in ["left", "right"] {
-            assert!(at(&left, &format!("{s}Hand")).x < head.x, "{s} hand");
-        }
-        let (cl, cr) = (contact(&m, &sk, &left, Stance::Cling(Side::Left)), contact(&m, &sk, &right, Stance::Cling(Side::Right)));
-        assert!(cl.x < head.x - 0.3 && cr.x > head.x + 0.3, "{cl} {cr}");
-        // The rig is close to symmetric, so the two clings mirror each other.
-        assert!((cl.x + cr.x - 2.0 * head.x).abs() < 0.02 && (cl.y - cr.y).abs() < 0.02, "{cl} {cr}");
 
         let lifted = stance_pose(&sk, &base, Stance::Lifted);
         assert_eq!(contact(&m, &sk, &lifted, Stance::Lifted), at(&lifted, "spine"));

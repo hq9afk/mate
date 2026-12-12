@@ -19,7 +19,7 @@ use wayland_client::{Connection, globals::registry_queue_init};
 use avatar::{expression::Face, model::Model, skeleton::Skeleton};
 use desktop::{
     behaviour::Behaviour,
-    geometry::{Edge, on_edge, stretches},
+    geometry::{on_edge, stretches},
     hyprland,
 };
 use motion::{
@@ -27,7 +27,7 @@ use motion::{
     clip::Clips,
     colliders,
     physics::Physics,
-    stance::{Side, Stance},
+    stance::Stance,
 };
 use render::{Renderer, WaylandHandles};
 use shell::{app::App, saved::Saved, surface};
@@ -201,23 +201,18 @@ fn main() {
             app.behaviour.reset(s.stance);
             let w = app.px(app.stances.waist);
             let origin = (s.waist.0 - w.0, s.waist.1 - w.1);
-            let edge = match s.stance {
-                Stance::Cling(Side::Left) => Edge::Left,
-                Stance::Cling(Side::Right) => Edge::Right,
-                _ => Edge::Bottom,
-            };
-            app.attached = s.attached.then_some((edge, (0.0, 0.0)));
+            app.attached = s.attached.then_some((0.0, 0.0));
             (outputs[i].0.clone(), areas[i], origin)
         }
         // Standing on the middle of the longest outer stretch of the bottom edge, else of the whole edge.
         None => {
             let i = outputs.iter().position(|(o, _)| *o == output).unwrap();
-            let longest = stretches(&areas, i, Edge::Bottom).into_iter().max_by(|a, b| (a.1 - a.0).total_cmp(&(b.1 - b.0)));
+            let longest = stretches(&areas, i).into_iter().max_by(|a, b| (a.1 - a.0).total_cmp(&(b.1 - b.0)));
             let (start, end) = longest.unwrap_or((area.x, area.x + area.w));
             if longest.is_some() {
-                app.attached = Some((Edge::Bottom, (0.0, 0.0)));
+                app.attached = Some((0.0, 0.0));
             }
-            (output, area, on_edge(area, Edge::Bottom, soles, ((start + end) / 2.0 - soles.0, 0.0)))
+            (output, area, on_edge(area, soles, ((start + end) / 2.0 - soles.0, 0.0)))
         }
     };
     log::info!("starting on {} at {:.0}, {:.0}", app.output_state.info(&output).and_then(|i| i.name).unwrap_or_default(), origin.0, origin.1);
