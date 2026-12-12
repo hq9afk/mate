@@ -456,7 +456,7 @@ mod tests {
         assert_eq!(get("Surprised").len(), 8);
         assert_eq!(get("joy").len(), 4);
         assert_eq!(m.springs.len(), 22);
-        assert_eq!(m.springs.iter().map(|c| c.joints.len()).sum::<usize>(), 94);
+        assert_eq!(m.springs.iter().map(|c| c.joints.len()).sum::<usize>(), 123);
         let j = m.springs[0].joints[0];
         assert_eq!((j.stiffness, j.drag, j.radius, j.gravity), (1.0, 0.4, 0.02, Vec3::ZERO));
     }
