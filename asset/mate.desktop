@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Mate
+Comment=Desktop companion
+Exec=mate
+Terminal=false
+Categories=Utility;

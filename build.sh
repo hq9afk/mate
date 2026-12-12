@@ -31,6 +31,7 @@ cmd_test() { cargo test --release -j "$JOBS"; }
 cmd_install() {
     cmd_default
     as_root install -Dm755 "target/release/$BIN" "$DESTDIR/usr/bin/$BIN"
+    as_root install -Dm644 "asset/$BIN.desktop" "$DESTDIR/usr/share/applications/$BIN.desktop"
     local asset
     for asset in "${ASSETS[@]}"; do
         as_root install -Dm644 "asset/$asset" "$DESTDIR$DATA/$asset"
@@ -52,7 +53,7 @@ cmd_run() { cmd_install; cmd_restart "$@"; }
 
 cmd_uninstall() {
     [[ -n "$DESTDIR" ]] || pkill -x "$BIN" 2>/dev/null || true
-    as_root rm -rf "$DESTDIR/usr/bin/$BIN" "$DESTDIR$DATA"
+    as_root rm -rf "$DESTDIR/usr/bin/$BIN" "$DESTDIR/usr/share/applications/$BIN.desktop" "$DESTDIR$DATA"
 }
 
 main() {
