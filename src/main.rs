@@ -126,7 +126,6 @@ fn main() {
         drag: None,
         attached: None,
         carry: (0.0, 0.0),
-        landing: None,
         unsnapped: None,
         motion: (0.0, 0.0),
         pointer_local: None,

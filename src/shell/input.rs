@@ -83,7 +83,7 @@ impl PointerHandler for App {
                     let waist = self.px(self.stances.waist);
                     let offset = (gx - surface_origin.0 - waist.0, gy - surface_origin.1 - waist.1);
                     self.drag = Some(Drag { offset, since: Instant::now() });
-                    (self.attached, self.landing, self.carry) = (None, None, (0.0, 0.0));
+                    (self.attached, self.carry) = (None, (0.0, 0.0));
                     self.set_stance(Stance::Lifted, TRANSITION);
                     self.face.press();
                 }

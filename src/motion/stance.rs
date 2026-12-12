@@ -38,12 +38,10 @@ pub enum Stance {
     Hang,
     /// Walking along a bottom edge towards a side.
     Walk(Side),
-    /// Climbing a side edge.
-    Climb(Side),
 }
 
 impl Stance {
-    pub const ALL: [Stance; 10] = [
+    pub const ALL: [Stance; 8] = [
         Stance::Stand,
         Stance::Lifted,
         Stance::Sit,
@@ -52,8 +50,6 @@ impl Stance {
         Stance::Hang,
         Stance::Walk(Side::Left),
         Stance::Walk(Side::Right),
-        Stance::Climb(Side::Left),
-        Stance::Climb(Side::Right),
     ];
 
     pub fn index(self) -> usize {
@@ -67,7 +63,7 @@ impl Stance {
 
     /// Whether the stance has a leg and arm cycle.
     pub fn cycles(self) -> bool {
-        matches!(self, Stance::Walk(_) | Stance::Climb(_))
+        matches!(self, Stance::Walk(_))
     }
 }
 
@@ -79,10 +75,6 @@ const WALK_THIGH: f32 = 25.0;
 const WALK_KNEE: f32 = 40.0;
 /// Arm swing either way while walking, in degrees.
 const WALK_ARM: f32 = 15.0;
-/// How far each hand reaches up and down along the edge while climbing, in metres.
-pub const CLIMB_REACH: f32 = 0.15;
-/// Leg kick either way while climbing, in degrees.
-const CLIMB_KICK: f32 = 15.0;
 
 /// Knee bend while the legs dangle, in degrees.
 const DANGLE_KNEE: f32 = 15.0;
@@ -162,7 +154,7 @@ pub fn stance_pose(sk: &Skeleton, base: &Pose, stance: Stance) -> Pose {
                 a.turn(&mut pose, foot, k, Quat::from_rotation_x(20f32.to_radians()));
             }
         }
-        Stance::Hang | Stance::Cling(_) | Stance::Climb(_) => {
+        Stance::Hang | Stance::Cling(_) => {
             // Arms start from the T-pose rather than the lowered base.
             pose = Pose::default();
             dangle_legs(&a, &mut pose);
@@ -173,9 +165,7 @@ pub fn stance_pose(sk: &Skeleton, base: &Pose, stance: Stance) -> Pose {
                     Stance::Hang => (Vec3::new(sx * 0.26, 1.0, 0.0), Vec3::new(-sx * 0.05, 1.0, 0.05)),
                     // The arm on the edge's side reaches up and out to it; the other reaches across in front.
                     Stance::Cling(edge) if edge.sign() == sx => (Vec3::new(sx, 0.85, 0.0), Vec3::new(sx, 1.2, 0.0)),
-                    // Climbing, that arm's elbow bends, so the hand can reach up and down along the edge.
-                    Stance::Climb(edge) if edge.sign() == sx => (Vec3::new(sx, 0.4, 0.2), Vec3::new(sx * 0.35, 1.0, 0.0)),
-                    Stance::Cling(edge) | Stance::Climb(edge) => {
+                    Stance::Cling(edge) => {
                         let e = edge.sign();
                         (Vec3::new(e * 0.4, 0.2, 0.9), Vec3::new(e, 0.35, 0.3))
                     }
@@ -242,13 +232,13 @@ pub fn contact(model: &Model, sk: &Skeleton, pose: &Pose, stance: Stance) -> Vec
         Stance::Stand | Stance::Walk(_) => pick(&|_| true, &|p| p.y),
         Stance::Sit => pick(&on_seat, &|p| p.y),
         Stance::Hang => pick(&on_hand, &|p| -p.y),
-        Stance::Cling(side) | Stance::Climb(side) => pick(&on_hand, &|p| -side.sign() * p.x),
+        Stance::Cling(side) => pick(&on_hand, &|p| -side.sign() * p.x),
         Stance::Lifted => unreachable!(),
     };
     found.unwrap_or(Vec3::ZERO)
 }
 
-/// What the walking and climbing cycles need from the rig, measured once.
+/// What the walking cycle needs from the rig, measured once.
 #[derive(Clone)]
 pub struct Gait {
     /// Hip joint to soles while standing, in metres.
@@ -256,22 +246,6 @@ pub struct Gait {
     /// `(thigh, knee)` of each leg, and each upper arm.
     legs: Vec<(usize, usize)>,
     arms: Vec<usize>,
-    /// Per edge side, `Side::Left` first: how each arm reaches along the edge while climbing.
-    climb: [Vec<Reach>; 2],
-}
-
-/// One arm's climbing reach, linearised about the climb pose.
-#[derive(Clone, Copy)]
-struct Reach {
-    upper: usize,
-    /// The upper arm turns about view-space `axis` by `per_m` radians per metre the hand moves up.
-    axis: Vec3,
-    per_m: f32,
-    /// The elbow and its turn about view-space `Z` per metre. With it, the hand on the edge moves along the edge
-    /// rather than off it.
-    elbow: Option<(usize, f32)>,
-    /// Hands alternate: +1 for the hand on the edge.
-    sign: f32,
 }
 
 impl Gait {
@@ -289,50 +263,18 @@ impl Gait {
             }
         }
         let leg = legs.first().map_or(0.8, |&(thigh, _)| sk.position(base, thigh).y - soles);
-        let climb = [Side::Left, Side::Right].map(|edge| {
-            let pose = stance_pose(sk, base, Stance::Climb(edge));
-            let world = sk.world(&pose);
-            let mut out = Vec::new();
-            for side in ["left", "right"] {
-                let Some(([upper, lower, hand], sx)) = a.limb(side, arm) else { continue };
-                let h = world.position(hand);
-                let (from_shoulder, from_elbow) = (h - world.position(upper), h - world.position(lower));
-                if sx == edge.sign() {
-                    // Small turns `u` of the upper arm and `e` of the elbow about `Z` move the hand by
-                    // `u Z×from_shoulder + e Z×from_elbow`: solve for one metre up and none across.
-                    let (s, e) = (from_shoulder, from_elbow);
-                    let det = s.x * e.y - s.y * e.x;
-                    out.push(Reach {
-                        upper,
-                        axis: Vec3::Z,
-                        per_m: e.y / det,
-                        elbow: Some((lower, -s.y / det)),
-                        sign: 1.0,
-                    });
-                } else {
-                    // Reaching across in front: a turn about `X` moves the hand up by `-turn × z`.
-                    out.push(Reach { upper, axis: Vec3::X, per_m: -1.0 / from_shoulder.z, elbow: None, sign: -1.0 });
-                }
-            }
-            out
-        });
-        Gait { leg, legs, arms, climb }
+        Gait { leg, legs, arms }
     }
 
-    /// How far, in metres, her surface moves per full cycle of `stance`: with this, planted feet and hands keep
-    /// still against the edge.
-    pub fn stride(&self, stance: Stance) -> f32 {
-        match stance {
-            // Each foot moves back twice its reach during its half of the cycle, seen turned away by the yaw.
-            Stance::Walk(_) => 4.0 * self.leg * WALK_THIGH.to_radians().sin() * WALK_YAW.to_radians().sin(),
-            _ => 4.0 * CLIMB_REACH,
-        }
+    /// How far, in metres, her surface moves per full walking cycle: with this, planted feet keep still against
+    /// the edge. Each foot moves back twice its reach during its half of the cycle, seen turned away by the yaw.
+    pub fn stride(&self) -> f32 {
+        4.0 * self.leg * WALK_THIGH.to_radians().sin() * WALK_YAW.to_radians().sin()
     }
 }
 
 /// Adds the moving part of `stance` at cycle `phase` (radians), scaled by `amount` (0 to 1): stepping legs and
-/// swinging arms for `Walk`, reaching arms and kicking legs for `Climb`. Turns are in her own, possibly turned,
-/// frame.
+/// swinging arms for `Walk`. Turns are in her own, turned, frame.
 pub fn cycle(pose: &mut Pose, stance: Stance, phase: f32, amount: f32, gait: &Gait) {
     if amount < 1e-4 {
         return;
@@ -355,22 +297,6 @@ pub fn cycle(pose: &mut Pose, stance: Stance, phase: f32, amount: f32, gait: &Ga
             // Straight legs spread apart lower the hips; drop her so the planted sole stays on the ground.
             let drop = gait.leg * (1.0 - (WALK_THIGH * s * amount).to_radians().cos());
             pose.root = Affine3A::from_translation(Vec3::NEG_Y * drop) * pose.root;
-        }
-        Stance::Climb(edge) => {
-            for r in &gait.climb[(edge == Side::Right) as usize] {
-                let up = r.sign * s * CLIMB_REACH * amount;
-                let turn = Quat::from_axis_angle(r.axis, r.per_m * up);
-                // The elbow turns in view space, under the upper arm's whole turn: the base pose's, which may be
-                // mid-transition, then this one.
-                let parent = turn * pose.rotation(r.upper);
-                pose.rotate(r.upper, turn);
-                if let Some((elbow, per_m)) = r.elbow {
-                    pose.rotate(elbow, parent.inverse() * Quat::from_rotation_z(per_m * up) * parent);
-                }
-            }
-            for (k, &(thigh, _)) in gait.legs.iter().enumerate() {
-                pose.rotate(thigh, Quat::from_rotation_x((alternate(k) * s * CLIMB_KICK * amount).to_radians()));
-            }
         }
         _ => {}
     }
@@ -534,29 +460,7 @@ mod tests {
         }
         // A quarter cycle in, one foot is in front; three quarters in, the other.
         assert!(ahead[4] > 0.2 && ahead[12] < -0.2, "{ahead:?}");
-        assert!(gait.stride(Stance::Walk(Side::Right)) > 0.5, "{}", gait.stride(Stance::Walk(Side::Left)));
-    }
-
-    #[test]
-    fn climb_cycle() {
-        let (m, sk, base) = setup();
-        let gait = Gait::new(&sk, &base, contact(&m, &sk, &base, Stance::Stand).y);
-        let climb = stance_pose(&sk, &base, Stance::Climb(Side::Left));
-        let hands = |phase: f32| {
-            let mut p = climb.clone();
-            cycle(&mut p, Stance::Climb(Side::Left), phase, 1.0, &gait);
-            let w = sk.world(&p);
-            let at = |n: &str| w.position(sk.bone(n).unwrap());
-            let (l, r, head) = (at("leftHand"), at("rightHand"), at("head"));
-            assert!(l.x < head.x && r.x < head.x, "{l} {r} {head}");
-            // The hand on the edge is the outer one.
-            if l.x < r.x { (l, r) } else { (r, l) }
-        };
-        let (up, down) = (hands(std::f32::consts::FRAC_PI_2), hands(3.0 * std::f32::consts::FRAC_PI_2));
-        // The hand on the edge reaches up while the other comes down, and stays on the edge.
-        assert!(up.0.y - down.0.y > 1.5 * CLIMB_REACH, "{} {}", up.0, down.0);
-        assert!(down.1.y - up.1.y > 1.5 * CLIMB_REACH, "{} {}", up.1, down.1);
-        assert!((up.0.x - down.0.x).abs() < 0.03, "{} {}", up.0, down.0);
+        assert!(gait.stride() > 0.5, "{}", gait.stride());
     }
 
     #[test]

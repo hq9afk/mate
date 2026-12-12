@@ -102,11 +102,11 @@ fn sway_extremes(stance: Stance, moving: bool) -> Vec<(Vec2, Vec2)> {
     out
 }
 
-/// Cycle phases whose poses bound a walking or climbing cycle: each limb at either end and in the middle.
+/// Cycle phases whose poses bound a walking cycle: each limb at either end and in the middle.
 const CYCLE_EXTREMES: [f32; 4] = [0.0, 0.25 * TAU, 0.5 * TAU, 0.75 * TAU];
 
 /// Every pose the animator and physics can reach in `stance` at their limits: each animation extreme (and sway
-/// extreme while lifted, and cycle extreme while walking or climbing) with spring joints at rest, then with every
+/// extreme while lifted, and cycle extreme while walking) with spring joints at rest, then with every
 /// joint leaning as far as the physics allows along each of `leans`. With no `leans`, the sway stays at rest too.
 /// `base` is the stance's base pose and `physics` is based on it; `waist` is the sway's pivot.
 #[allow(clippy::too_many_arguments)]
@@ -234,14 +234,6 @@ impl Stances {
                 ph.rebase(&bases);
                 let mut frame = EMPTY;
                 visit_reach(model, sk, pose, &ph, &LEANS, s, waist, &gait, |p| frame = bounds(frame, p));
-                if let Stance::Climb(_) = s {
-                    // Landing swings the raised arm down past her side, further out than either stance reaches.
-                    let stand = &poses[Stance::Stand.index()];
-                    for k in [1.0 / 3.0, 2.0 / 3.0] {
-                        let between = Pose::blend(pose, stand, k);
-                        visit_reach(model, sk, &between, &ph, &[], s, waist, &gait, |p| frame = bounds(frame, p));
-                    }
-                }
                 // Two passes over the rest poses: bounds, then the outline normalised to them.
                 let mut rest = EMPTY;
                 visit_reach(model, sk, pose, &ph, &[], s, waist, &gait, |p| rest = bounds(rest, p));
@@ -430,7 +422,7 @@ impl Animator {
     }
 
     /// Advances `dt` seconds: eases head and eyes, runs the transition, and sways with her surface moving at
-    /// `velocity` logical pixels per second. `moved` is how far, in metres, she walked or climbed, which advances
+    /// `velocity` logical pixels per second. `moved` is how far, in metres, she walked, which advances
     /// her cycle.
     pub fn update(&mut self, dt: f32, velocity: Vec2, moved: f32) {
         let k = 1.0 - (-EASE_RATE * dt).exp();
@@ -442,7 +434,7 @@ impl Animator {
                 self.covered = vec![self.stance];
             }
         }
-        self.phase = (self.phase + moved.abs() / self.gait.stride(self.cycling) * TAU) % TAU;
+        self.phase = (self.phase + moved.abs() / self.gait.stride() * TAU) % TAU;
         self.sway.update(dt, velocity, self.stance == Stance::Lifted);
     }
 
@@ -541,7 +533,7 @@ mod tests {
     }
 
     /// Steps `a` and `physics` for `frames` at 60 Hz from time `t0`, dragging the surface along `drag` (metres per
-    /// frame, `y` up) for the first half while walking or climbing at `WALK`, and checks every `check`th frame's vertices against `lo..hi`, with `z`
+    /// frame, `y` up) for the first half while walking at `WALK`, and checks every `check`th frame's vertices against `lo..hi`, with `z`
     /// allowed `z_slack` past it: depth only has to stay within the projection's 0.1 m of extra depth.
     #[allow(clippy::too_many_arguments)]
     fn run_inside(
@@ -581,7 +573,7 @@ mod tests {
         pose
     }
 
-    /// Walking and climbing speed in the frame tests, in metres per second; faster than she moves.
+    /// Walking speed in the frame tests, in metres per second; faster than she moves.
     const WALK: f32 = 1.0;
 
     #[test]
@@ -620,8 +612,8 @@ mod tests {
             pairs.extend([(Stance::Lifted, other), (other, Stance::Lifted)]);
         }
         for side in [Side::Left, Side::Right] {
-            let (walk, cling, climb) = (Stance::Walk(side), Stance::Cling(side), Stance::Climb(side));
-            pairs.extend([(Stance::Stand, walk), (walk, Stance::Stand), (cling, climb), (climb, cling), (climb, Stance::Stand)]);
+            let walk = Stance::Walk(side);
+            pairs.extend([(Stance::Stand, walk), (walk, Stance::Stand)]);
         }
         pairs.extend([(Stance::Stand, Stance::Sit), (Stance::Sit, Stance::Stand)]);
         for (from, to) in pairs {

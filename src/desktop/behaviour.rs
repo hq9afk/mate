@@ -1,5 +1,5 @@
-//! What she does by herself on an edge: on a bottom edge she idles, walks and sits; on a side edge she idles and
-//! climbs, landing on a bottom edge below. The pointer over her pauses it all.
+//! What she does by herself on an edge: on a bottom edge she idles, walks and sits; on any other edge she holds on
+//! and idles. The pointer over her pauses it all.
 
 use crate::{
     motion::animation::TRANSITION,
@@ -18,10 +18,6 @@ const WALK_DISTANCE: (f64, f64) = (150.0, 600.0);
 const WALK_SPEED: f64 = 0.5;
 /// Seconds she stays sitting.
 const SIT_FOR: (f32, f32) = (20.0, 60.0);
-/// How far one climb goes, in logical pixels.
-const CLIMB_DISTANCE: (f64, f64) = (100.0, 400.0);
-/// Climbing speed in metres per second.
-const CLIMB_SPEED: f64 = 0.2;
 /// How close, in logical pixels, she comes to the end of an edge's outer stretch.
 const EDGE_MARGIN: f64 = 20.0;
 /// How long sitting down and standing up take, in seconds.
@@ -33,7 +29,7 @@ enum State {
     Idle(f32),
     /// Sitting until this time.
     Sit(f32),
-    /// Walking or climbing: `dir` is -1 towards the start of the edge (left, up) and 1 towards its end, `left` is
+    /// Walking: `dir` is -1 towards the start of the edge (left) and 1 towards its end, `left` is
     /// how many pixels remain, and `since` is when she started or last resumed.
     Move { dir: f64, left: f64, since: f32 },
 }
@@ -44,8 +40,6 @@ pub struct Ctx {
     pub hovered: bool,
     /// Pixels from her outline to each end of the edge's outer stretch: towards its start, then its end.
     pub room: (f64, f64),
-    /// Whether an outer bottom edge continues where a side edge's stretch ends.
-    pub floor: bool,
 }
 
 /// What to do this frame.
@@ -54,8 +48,6 @@ pub struct Step {
     pub stance: Stance,
     /// Pixels to move along the edge, signed as `State::Move::dir`.
     pub moved: f64,
-    /// She lets go of a side edge and lands standing on the bottom edge below.
-    pub land: bool,
 }
 
 pub struct Behaviour {
@@ -78,17 +70,13 @@ fn rest(edge: Edge) -> Stance {
     }
 }
 
-/// The stance she moves along `edge` in, towards `dir`.
-fn moving(edge: Edge, dir: f64) -> Stance {
-    match edge {
-        Edge::Bottom | Edge::Top => Stance::Walk(if dir < 0.0 { Side::Left } else { Side::Right }),
-        Edge::Left => Stance::Climb(Side::Left),
-        Edge::Right => Stance::Climb(Side::Right),
-    }
+/// The stance she walks in, towards `dir`.
+fn walking(dir: f64) -> Stance {
+    Stance::Walk(if dir < 0.0 { Side::Left } else { Side::Right })
 }
 
 fn still(stance: Stance) -> Step {
-    Step { stance, moved: 0.0, land: false }
+    Step { stance, moved: 0.0 }
 }
 
 impl Behaviour {
@@ -112,7 +100,7 @@ impl Behaviour {
         };
     }
 
-    /// Whether she is walking or climbing, which needs the full frame rate.
+    /// Whether she is walking, which needs the full frame rate.
     pub fn moving(&self) -> bool {
         !self.paused && matches!(self.state, State::Move { .. })
     }
@@ -143,8 +131,7 @@ impl Behaviour {
             }
             State::Sit(_) => still(Stance::Sit),
             State::Move { dir, left, since } => {
-                let climbing = matches!(ctx.edge, Edge::Left | Edge::Right);
-                let speed = if climbing { CLIMB_SPEED } else { WALK_SPEED } * self.ppm;
+                let speed = WALK_SPEED * self.ppm;
                 let room = (if dir < 0.0 { ctx.room.0 } else { ctx.room.1 } - EDGE_MARGIN).max(0.0);
                 let left = left.min(room);
                 // Speeds up over a transition, and slows to a stop over the distance a transition covers at half
@@ -155,16 +142,15 @@ impl Behaviour {
                 let left = left - d;
                 if left < 0.5 {
                     self.state = State::Idle(t + self.between(IDLE));
-                    let land = climbing && dir > 0.0 && ctx.floor && room - d < 1.0;
-                    return Step { stance: if land { Stance::Stand } else { rest }, moved: d * dir, land };
+                    return Step { stance: rest, moved: d * dir };
                 }
                 self.state = State::Move { dir, left, since };
-                Step { stance: moving(ctx.edge, dir), moved: d * dir, land: false }
+                Step { stance: walking(dir), moved: d * dir }
             }
         }
     }
 
-    /// Idling is over: walk or sit on a bottom edge, climb on a side edge, keep hanging from a top edge.
+    /// Idling is over: walk or sit on a bottom edge, keep holding on to any other edge.
     fn choose(&mut self, ctx: &Ctx) -> Step {
         let t = self.t;
         let range = match ctx.edge {
@@ -173,8 +159,7 @@ impl Behaviour {
                 return still(Stance::Sit);
             }
             Edge::Bottom => WALK_DISTANCE,
-            Edge::Left | Edge::Right => CLIMB_DISTANCE,
-            Edge::Top => {
+            _ => {
                 self.state = State::Idle(t + self.between(IDLE));
                 return still(rest(ctx.edge));
             }
@@ -193,7 +178,7 @@ impl Behaviour {
             return still(rest(ctx.edge));
         }
         self.state = State::Move { dir, left, since: t };
-        Step { stance: moving(ctx.edge, dir), moved: 0.0, land: false }
+        Step { stance: walking(dir), moved: 0.0 }
     }
 }
 
@@ -206,7 +191,7 @@ mod tests {
 
     /// She stands at `x` on a bottom edge from 0 to `end`, with no width of her own.
     fn bottom(x: f64, end: f64) -> Ctx {
-        Ctx { edge: Edge::Bottom, hovered: false, room: (x, end - x), floor: false }
+        Ctx { edge: Edge::Bottom, hovered: false, room: (x, end - x) }
     }
 
     #[test]
@@ -267,26 +252,5 @@ mod tests {
         }
         assert!((x - paused_at - left).abs() < 0.5 + 1e-9, "{x} {paused_at} {left}");
         assert!((x - 800.0).abs() < 0.5 + 1e-9, "{x}");
-    }
-
-    #[test]
-    fn climb_down_lands_on_a_floor() {
-        for floor in [true, false] {
-            let mut b = Behaviour::new(3, PPM);
-            // On a left edge, 250 px of room below her.
-            let mut y = 0.0;
-            b.state = State::Move { dir: 1.0, left: 1000.0, since: 0.0 };
-            let ctx = |y: f64| Ctx { edge: Edge::Left, hovered: false, room: (500.0 + y, 250.0 - y), floor };
-            let last = loop {
-                let step = b.update(DT, &ctx(y));
-                y += step.moved;
-                if step.stance != Stance::Climb(Side::Left) {
-                    break step;
-                }
-            };
-            assert!((y - (250.0 - EDGE_MARGIN)).abs() < 0.5 + 1e-9, "{y}");
-            let want = if floor { Stance::Stand } else { Stance::Cling(Side::Left) };
-            assert_eq!((last.stance, last.land), (want, floor));
-        }
     }
 }
