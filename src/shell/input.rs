@@ -11,7 +11,7 @@ use std::time::Instant;
 
 use crate::{
     motion::animation::TRANSITION,
-    shell::app::{App, Drag, SIT_SNAP, SNAP, SNAP_HOLD, UNSNAP, UNSNAP_COOLDOWN, edge_stance},
+    shell::app::{App, DRAG_LOCK, Drag, SIT_SNAP, SNAP, SNAP_HOLD, UNSNAP, UNSNAP_COOLDOWN, edge_stance},
     desktop::geometry::{Edge, Rect, area_at, lands, on_edge, outer, snap},
     desktop::hyprland,
     motion::stance::Stance,
@@ -65,12 +65,12 @@ impl PointerHandler for App {
                 PointerEventKind::Enter { .. } | PointerEventKind::Motion { .. } if current => {
                     self.pointer_local = Some((lx, ly));
                     self.face.hover(true);
-                    if self.drag.is_some() {
+                    if self.drag.as_ref().is_some_and(|d| !d.released) {
                         self.drag_to(qh, global());
                     }
                 }
                 PointerEventKind::Motion { .. } => {
-                    if self.drag.is_some() {
+                    if self.drag.as_ref().is_some_and(|d| !d.released) {
                         self.drag_to(qh, global());
                     }
                 }
@@ -82,13 +82,18 @@ impl PointerHandler for App {
                     let (gx, gy) = global();
                     let waist = self.px(self.stances.waist);
                     let offset = (gx - surface_origin.0 - waist.0, gy - surface_origin.1 - waist.1);
-                    self.drag = Some(Drag { offset, since: Instant::now() });
+                    self.drag = Some(Drag { offset, since: Instant::now(), released: false });
                     (self.attached, self.carry) = (None, (0.0, 0.0));
                     self.set_stance(Stance::Lifted, TRANSITION);
                     self.face.press();
                 }
-                PointerEventKind::Release { button: BTN_LEFT, .. } if self.drag.is_some() => {
-                    self.release(qh);
+                PointerEventKind::Release { button: BTN_LEFT, .. } if let Some(drag) = &mut self.drag => {
+                    if drag.since.elapsed() < DRAG_LOCK {
+                        // Held on for the rest of the lock by `App::tick`.
+                        drag.released = true;
+                    } else {
+                        self.release(qh);
+                    }
                 }
                 _ => {}
             }
@@ -101,7 +106,7 @@ impl App {
     /// and leaving it when pulled away.
     fn drag_to(&mut self, qh: &QueueHandle<Self>, cursor: (f64, f64)) {
         let Some(drag) = &self.drag else { return };
-        let (off, held) = (drag.offset(), drag.since.elapsed());
+        let (off, held) = (drag.offset, drag.since.elapsed());
         let waist = self.px(self.stances.waist);
         // Where the surface goes if she just hangs from the pointer.
         let free = (cursor.0 - off.0 - waist.0, cursor.1 - off.1 - waist.1);
@@ -148,7 +153,7 @@ impl App {
 
     /// Let go: on an edge she stays; with her feet near a bottom edge she stands on it; anywhere else she stands
     /// where she is. Her behaviour starts over from there.
-    fn release(&mut self, qh: &QueueHandle<Self>) {
+    pub fn release(&mut self, qh: &QueueHandle<Self>) {
         self.drag = None;
         self.grab = None;
         self.face.release();

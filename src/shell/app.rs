@@ -60,19 +60,17 @@ pub fn edge_stance(edge: Edge) -> Stance {
     }
 }
 
-/// She is held: where the pointer holds her, relative to her waist, and since when.
+/// Shortest a drag lasts, as Mate Engine's `dragLockTimer`: a quick click still shows her held.
+pub const DRAG_LOCK: Duration = Duration::from_millis(300);
+
+/// She is held: where the pointer holds her, relative to her waist, and since when. As in Mate Engine, the grab
+/// point stays where she was pressed.
 pub struct Drag {
-    /// Pointer minus waist, in logical pixels, when pressed; it eases to zero so the pointer ends up at her waist.
+    /// Pointer minus waist, in logical pixels, when pressed.
     pub offset: (f64, f64),
     pub since: Instant,
-}
-
-impl Drag {
-    pub fn offset(&self) -> (f64, f64) {
-        let t = (self.since.elapsed().as_secs_f64() / TRANSITION as f64).min(1.0);
-        let k = 1.0 - t * t * (3.0 - 2.0 * t);
-        (self.offset.0 * k, self.offset.1 * k)
-    }
+    /// The button came up within `DRAG_LOCK`; she is let go when it runs out.
+    pub released: bool,
 }
 
 /// A character-sized layer surface on one output.
@@ -213,6 +211,9 @@ impl App {
             return;
         }
 
+        if self.drag.as_ref().is_some_and(|d| d.released && d.since.elapsed() >= DRAG_LOCK) {
+            self.release(qh);
+        }
         let now = Instant::now();
         let full_rate = self.drag.is_some()
             || !self.animator.settled()
