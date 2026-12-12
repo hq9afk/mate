@@ -4,6 +4,7 @@ use glam::{Quat, Vec2, Vec3};
 
 use crate::{
     model::Model,
+    physics::Physics,
     skeleton::{Pose, Skeleton, skin_vertices},
 };
 
@@ -30,7 +31,7 @@ const ELBOW_BEND: f32 = 10.0;
 /// Padding around the reachable bounds, as a share of each side's length.
 const FRAME_PAD: f32 = 0.02;
 
-/// Arms lowered from the T-pose, elbows slightly bent, spring-bone chains hanging.
+/// Arms lowered from the T-pose, elbows slightly bent. Spring chains are left to the physics.
 pub fn base_pose(sk: &Skeleton) -> Pose {
     let rest = Pose::default();
     let mut pose = Pose::default();
@@ -45,7 +46,6 @@ pub fn base_pose(sk: &Skeleton) -> Pose {
         // Bend about the axis that the arm turn carries onto view-space X, so forearms come forwards.
         pose.rotate(lower, Quat::from_axis_angle(arm.inverse() * Vec3::X, -ELBOW_BEND.to_radians()));
     }
-    pose.hanging = sk.spring_roots.clone();
     pose
 }
 
@@ -77,24 +77,35 @@ fn compose(sk: &Skeleton, base: &Pose, breath: f32, sway: f32, head: Vec2, eyes:
     p
 }
 
-/// Every pose the animator can reach at its limits.
-pub fn extreme_poses(sk: &Skeleton, base: &Pose) -> Vec<Pose> {
+/// Directions spring joints can lean furthest along: each way along each axis.
+pub const LEANS: [Vec3; 6] = [Vec3::X, Vec3::NEG_X, Vec3::Y, Vec3::NEG_Y, Vec3::Z, Vec3::NEG_Z];
+
+/// Every pose the animator and physics can reach at their limits: each animation extreme with spring joints at
+/// rest, then with every joint leaning as far as the physics allows along each of `leans`.
+pub fn extreme_poses(sk: &Skeleton, base: &Pose, physics: &Physics, leans: &[Vec3]) -> Vec<Pose> {
     let looks = [(0.0, 0.0), (1.0, 1.0), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0)];
     let mut poses = Vec::new();
     for breath in [-1.0, 1.0] {
         for sway in [-1.0, 1.0] {
             for (x, y) in looks {
                 let head = Vec2::new(x * HEAD_YAW_LIMIT, y * HEAD_PITCH_LIMIT);
-                poses.push(compose(sk, base, breath, sway, head, Vec2::new(x, y) * EYE_LIMIT));
+                let pose = compose(sk, base, breath, sway, head, Vec2::new(x, y) * EYE_LIMIT);
+                for &toward in [Vec3::ZERO].iter().chain(leans) {
+                    let mut p = pose.clone();
+                    for (node, q) in physics.leaning(toward) {
+                        p.set_world(node, q);
+                    }
+                    poses.push(p);
+                }
             }
         }
     }
     poses
 }
 
-/// View-space vertices of every extreme pose together.
-pub fn reachable_points(model: &Model, sk: &Skeleton, base: &Pose) -> Vec<Vec3> {
-    extreme_poses(sk, base).iter().flat_map(|p| skin_vertices(model, &sk.joint_matrices(p))).collect()
+/// View-space vertices of every extreme pose together. With no `leans`, spring joints stay at rest.
+pub fn reachable_points(model: &Model, sk: &Skeleton, base: &Pose, physics: &Physics, leans: &[Vec3]) -> Vec<Vec3> {
+    extreme_poses(sk, base, physics, leans).iter().flat_map(|p| skin_vertices(model, &sk.joint_matrices(p))).collect()
 }
 
 /// Bounds of `points`, padded on every side.
@@ -160,7 +171,7 @@ impl Animator {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::keqing;
+    use crate::{colliders, model::keqing, physics::Physics};
 
     #[test]
     fn look_at_clamps() {
@@ -196,15 +207,33 @@ mod tests {
         let m = keqing();
         let sk = Skeleton::new(&m);
         let base = base_pose(&sk);
-        let (lo, hi) = padded_bounds(&reachable_points(&m, &sk, &base));
+        let mut physics = Physics::new(&m, &sk, &base, colliders::build(&m, &sk, &base));
+        let (lo, hi) = padded_bounds(&reachable_points(&m, &sk, &base, &physics, &LEANS));
+        physics.pre_roll(1.0, &sk.world(&base));
         let mut a = Animator::new(&sk, base);
+        let inside = |pose: &Pose, what: &str| {
+            for v in skin_vertices(&m, &sk.joint_matrices(pose)) {
+                assert!(v.cmpge(lo).all() && v.cmple(hi).all(), "{what}: {v} outside {lo}..{hi}");
+            }
+        };
         let looks = [(0.0, 0.0), (45.0, 0.0), (-45.0, 0.0), (0.0, 30.0), (0.0, -30.0), (30.0, 20.0), (-45.0, 30.0)];
+        let drags = [Vec3::X, Vec3::Y, Vec3::NEG_X, Vec3::NEG_Y];
         for (i, (yaw, pitch)) in looks.into_iter().enumerate() {
             a.set_look(Vec2::new(yaw, pitch), Vec2::new(yaw, pitch).clamp(Vec2::splat(-10.0), Vec2::splat(10.0)));
             // Spread sample times over a full 28 s breathing and sway cycle.
-            let t = i as f32 * 4.1;
-            for v in skin_vertices(&m, &sk.joint_matrices(&a.pose(&sk, t))) {
-                assert!(v.cmpge(lo).all() && v.cmple(hi).all(), "look ({yaw}, {pitch}) t {t}: {v} outside {lo}..{hi}");
+            let t0 = i as f32 * 4.1;
+            // One second at 60 frames per second, dragged at 2 m/s for the first half, sampled every 10 frames.
+            for f in 0..60 {
+                let t = t0 + f as f32 / 60.0;
+                let mut pose = a.pose(&sk, t);
+                if f < 30 {
+                    physics.shift(drags[i % drags.len()] * (2.0 / 60.0));
+                }
+                physics.step(1.0 / 60.0, &sk.world(&pose));
+                physics.apply(&mut pose);
+                if f % 10 == 9 {
+                    inside(&pose, &format!("look ({yaw}, {pitch}) t {t}"));
+                }
             }
         }
     }

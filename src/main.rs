@@ -1,9 +1,11 @@
 mod animation;
 mod app;
+mod colliders;
 mod geometry;
 mod hyprland;
 mod input;
 mod model;
+mod physics;
 mod render;
 mod skeleton;
 mod surface;
@@ -20,10 +22,11 @@ use smithay_client_toolkit::{
 };
 use wayland_client::{Connection, globals::registry_queue_init};
 
-use animation::{Animator, base_pose, padded_bounds, reachable_points};
+use animation::{Animator, LEANS, base_pose, padded_bounds, reachable_points};
 use app::App;
 use geometry::Silhouette;
 use model::Model;
+use physics::Physics;
 use render::{Renderer, WaylandHandles};
 use skeleton::Skeleton;
 
@@ -40,20 +43,32 @@ fn main() {
     let model = Model::load(&path).unwrap_or_else(|e| fail(&format!("cannot load model: {e}")));
     log::info!("loaded {} in {:.2?}", path.display(), started.elapsed());
 
-    // Frame and outline cover every pose the animator can reach, so neither needs rebuilding while she moves.
-    let started = Instant::now();
     let skeleton = Skeleton::new(&model);
     let base = base_pose(&skeleton);
-    let points = reachable_points(&model, &skeleton, &base);
-    let (frame_min, frame_max) = padded_bounds(&points);
+    let colliders = colliders::build(&model, &skeleton, &base);
+    for c in &colliders {
+        log::debug!("collider on node {}: radius {:.3} m, length {:.3} m", c.node, c.radius, c.a.distance(c.b));
+    }
+    let mut physics = Physics::new(&model, &skeleton, &base, colliders);
+
+    // The frame covers every pose the animator and physics can reach, so it never needs rebuilding while she
+    // moves. The click-through outline covers her with hair and skirt at rest: a clickable box around everywhere
+    // they could swing would catch clicks meant for windows beside her.
+    let started = Instant::now();
+    let (frame_min, frame_max) = padded_bounds(&reachable_points(&model, &skeleton, &base, &physics, &LEANS));
     let extent = frame_max - frame_min;
     let silhouette = Silhouette::new(
-        points.iter().map(|p| (((p.x - frame_min.x) / extent.x) as f64, ((frame_max.y - p.y) / extent.y) as f64)),
+        reachable_points(&model, &skeleton, &base, &physics, &[])
+            .iter()
+            .map(|p| (((p.x - frame_min.x) / extent.x) as f64, ((frame_max.y - p.y) / extent.y) as f64)),
         SILHOUETTE_BANDS,
     );
-    drop(points);
     let size = (CHARACTER_HEIGHT * (extent.x / extent.y) as f64, CHARACTER_HEIGHT);
-    log::info!("framed {} poses' reach in {:.2?}, character {:.0}x{:.0}", 20, started.elapsed(), size.0, size.1);
+    log::debug!("framed the reach of every pose in {:.2?}", started.elapsed());
+    log::info!("character {:.0}x{:.0}", size.0, size.1);
+
+    // Start settled, so nothing jumps when she first appears.
+    physics.pre_roll(1.0, &skeleton.world(&base));
 
     if hyprland::available() && hyprland::layer_animations_enabled() {
         log::warn!(
@@ -102,6 +117,7 @@ fn main() {
         frame_max,
         animator: Animator::new(&skeleton, base),
         skeleton,
+        physics,
         drag: None,
         pointer_local: None,
         start: now,

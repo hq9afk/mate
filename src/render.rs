@@ -11,8 +11,13 @@ const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// `position`, `uv`, `joints` (4 × `u16`) and `weights`.
 const VERTEX_STRIDE: u64 = 12 + 8 + 8 + 16;
 
-struct GpuPrimitive {
+struct GpuMesh {
     vertices: wgpu::Buffer,
+}
+
+struct GpuPrimitive {
+    /// Index into `Renderer::meshes`.
+    mesh: usize,
     indices: wgpu::Buffer,
     index_count: u32,
     bind_group: wgpu::BindGroup,
@@ -48,6 +53,7 @@ pub struct Renderer {
     blend_pipeline: wgpu::RenderPipeline,
     joints: wgpu::Buffer,
     camera_bind_group: wgpu::BindGroup,
+    meshes: Vec<GpuMesh>,
     /// Drawn in order: opaque, mask, then blend.
     primitives: Vec<GpuPrimitive>,
 }
@@ -184,8 +190,34 @@ impl Renderer {
             model.images.iter().chain([&white]).map(|img| upload_texture(&device, &queue, img)).collect();
         let white_view = views.last().unwrap();
 
-        let mut order: Vec<_> = model.primitives.iter().collect();
-        order.sort_by_key(|p| match p.material.alpha {
+        let meshes = model
+            .meshes
+            .iter()
+            .map(|mesh| {
+                let vertex_bytes: Vec<u8> = mesh
+                    .vertices
+                    .iter()
+                    .flat_map(|v| {
+                        let mut b = f32_bytes(&v.position);
+                        b.extend(f32_bytes(&v.uv));
+                        b.extend(v.joints.iter().flat_map(|j| j.to_ne_bytes()));
+                        b.extend(f32_bytes(&v.weights));
+                        b
+                    })
+                    .collect();
+                GpuMesh {
+                    vertices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                        label: Some("vertices"),
+                        contents: &vertex_bytes,
+                        usage: wgpu::BufferUsages::VERTEX,
+                    }),
+                }
+            })
+            .collect();
+
+        let mut order: Vec<_> =
+            model.meshes.iter().enumerate().flat_map(|(m, mesh)| mesh.primitives.iter().map(move |p| (m, p))).collect();
+        order.sort_by_key(|(_, p)| match p.material.alpha {
             AlphaMode::Opaque => 0,
             AlphaMode::Mask(_) => 1,
             // ponytail: blend primitives drawn unsorted; sort back to front if a model shows wrong overlap.
@@ -193,7 +225,7 @@ impl Renderer {
         });
         let primitives = order
             .into_iter()
-            .map(|p| {
+            .map(|(mesh, p)| {
                 let (mode, cutoff) = match p.material.alpha {
                     AlphaMode::Opaque => (0u32, 0.0f32),
                     AlphaMode::Mask(c) => (1, c),
@@ -218,24 +250,9 @@ impl Renderer {
                         wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&sampler) },
                     ],
                 });
-                let vertex_bytes: Vec<u8> = p
-                    .vertices
-                    .iter()
-                    .flat_map(|v| {
-                        let mut b = f32_bytes(&v.position);
-                        b.extend(f32_bytes(&v.uv));
-                        b.extend(v.joints.iter().flat_map(|j| j.to_ne_bytes()));
-                        b.extend(f32_bytes(&v.weights));
-                        b
-                    })
-                    .collect();
                 let index_bytes: Vec<u8> = p.indices.iter().flat_map(|i| i.to_ne_bytes()).collect();
                 GpuPrimitive {
-                    vertices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                        label: Some("vertices"),
-                        contents: &vertex_bytes,
-                        usage: wgpu::BufferUsages::VERTEX,
-                    }),
+                    mesh,
                     indices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                         label: Some("indices"),
                         contents: &index_bytes,
@@ -258,6 +275,7 @@ impl Renderer {
             blend_pipeline,
             joints,
             camera_bind_group,
+            meshes,
             primitives,
         };
         let target = renderer.wrap(surface);
@@ -341,8 +359,9 @@ impl Renderer {
                     pass.set_pipeline(if p.blend { &self.blend_pipeline } else { &self.opaque_pipeline });
                     blending = Some(p.blend);
                 }
+                let mesh = &self.meshes[p.mesh];
                 pass.set_bind_group(1, &p.bind_group, &[]);
-                pass.set_vertex_buffer(0, p.vertices.slice(..));
+                pass.set_vertex_buffer(0, mesh.vertices.slice(..));
                 pass.set_index_buffer(p.indices.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(0..p.index_count, 0, 0..1);
             }
@@ -409,6 +428,17 @@ fn attachments(device: &wgpu::Device, config: &wgpu::SurfaceConfiguration) -> (w
             .create_view(&Default::default())
     };
     (make(config.format, "msaa"), make(DEPTH_FORMAT, "depth"))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn shader_validates() {
+        let module = naga::front::wgsl::parse_str(include_str!("shader.wgsl")).unwrap_or_else(|e| panic!("{}", e.emit_to_string(include_str!("shader.wgsl"))));
+        naga::valid::Validator::new(Default::default(), naga::valid::Capabilities::empty())
+            .validate(&module)
+            .unwrap_or_else(|e| panic!("{}", e.emit_to_string(include_str!("shader.wgsl"))));
+    }
 }
 
 /// Uploads an sRGB texture with a full mip chain, so the model doesn't shimmer when drawn far smaller than its textures.

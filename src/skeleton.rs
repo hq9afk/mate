@@ -11,8 +11,8 @@ use crate::model::{Joint, Model, Node};
 #[derive(Debug, Clone, Default)]
 pub struct Pose {
     rotations: HashMap<usize, Quat>,
-    /// Nodes that keep their rest orientation whatever their parents do.
-    pub hanging: Vec<usize>,
+    /// Absolute view-space rotations that override whatever the node's parents do.
+    world: HashMap<usize, Quat>,
 }
 
 impl Pose {
@@ -24,6 +24,23 @@ impl Pose {
 
     pub fn rotation(&self, node: usize) -> Quat {
         self.rotations.get(&node).copied().unwrap_or(Quat::IDENTITY)
+    }
+
+    /// Gives `node` the view-space world rotation `q`, whatever its parents do.
+    pub fn set_world(&mut self, node: usize, q: Quat) {
+        self.world.insert(node, q);
+    }
+}
+
+/// Every node's world matrix and world rotation, in view space.
+pub struct World {
+    pub matrices: Vec<Mat4>,
+    pub rotations: Vec<Quat>,
+}
+
+impl World {
+    pub fn position(&self, node: usize) -> Vec3 {
+        self.matrices[node].w_axis.truncate()
     }
 }
 
@@ -37,7 +54,6 @@ pub struct Skeleton {
     /// Model space to view space: a half turn for VRM 0.x.
     facing: Quat,
     pub humanoid: HashMap<String, usize>,
-    pub spring_roots: Vec<usize>,
 }
 
 impl Skeleton {
@@ -60,7 +76,6 @@ impl Skeleton {
             joints: model.joints.clone(),
             facing: if model.vrm0 { Quat::from_rotation_y(std::f32::consts::PI) } else { Quat::IDENTITY },
             humanoid: model.humanoid.clone(),
-            spring_roots: model.spring_roots.clone(),
         }
     }
 
@@ -68,53 +83,59 @@ impl Skeleton {
         self.humanoid.get(name).copied()
     }
 
-    /// World matrices of every node, in view space.
-    pub fn world_matrices(&self, pose: &Pose) -> Vec<Mat4> {
-        let mut world = vec![Mat4::IDENTITY; self.nodes.len()];
-        // Rotation part of `world`, in model space, tracked separately so hanging nodes can undo their parents.
+    pub fn parent(&self, node: usize) -> Option<usize> {
+        self.nodes[node].parent
+    }
+
+    /// World matrices and rotations of every node, in view space.
+    pub fn world(&self, pose: &Pose) -> World {
+        let mut matrices = vec![Mat4::IDENTITY; self.nodes.len()];
+        // Rotation part of `matrices`, in model space, tracked separately so world overrides can undo parents.
         let mut world_rotation = vec![Quat::IDENTITY; self.nodes.len()];
         let root = Mat4::from_quat(self.facing);
         for &n in &self.order {
             let node = &self.nodes[n];
             let (parent, parent_rotation) = match node.parent {
-                Some(p) => (world[p], world_rotation[p]),
+                Some(p) => (matrices[p], world_rotation[p]),
                 None => (root, Quat::IDENTITY),
             };
-            let rest = self.rest_world_rotation[n];
-            let rotation = if pose.hanging.contains(&n) {
-                parent_rotation.inverse() * rest
-            } else {
-                // View-space turn, moved into model space, then into the bone's own rest frame.
-                let q = self.facing.inverse() * pose.rotation(n) * self.facing;
-                node.rotation * rest.inverse() * q * rest
+            let rotation = match pose.world.get(&n) {
+                Some(&q) => parent_rotation.inverse() * self.facing.inverse() * q,
+                None => {
+                    // View-space turn, moved into model space, then into the bone's own rest frame.
+                    let rest = self.rest_world_rotation[n];
+                    let q = self.facing.inverse() * pose.rotation(n) * self.facing;
+                    node.rotation * rest.inverse() * q * rest
+                }
             };
             world_rotation[n] = parent_rotation * rotation;
-            world[n] = parent * Mat4::from_scale_rotation_translation(node.scale, rotation, node.translation);
+            matrices[n] = parent * Mat4::from_scale_rotation_translation(node.scale, rotation, node.translation);
         }
-        world
+        let rotations = world_rotation.into_iter().map(|r| self.facing * r).collect();
+        World { matrices, rotations }
     }
 
     /// `world × inverse bind` for every joint of the model's global joint list.
     pub fn joint_matrices(&self, pose: &Pose) -> Vec<Mat4> {
-        let world = self.world_matrices(pose);
-        self.joints.iter().map(|j| world[j.node] * j.inverse_bind).collect()
+        let world = self.world(pose);
+        self.joints.iter().map(|j| world.matrices[j.node] * j.inverse_bind).collect()
     }
 
     /// View-space position of `node` in `pose`.
     pub fn position(&self, pose: &Pose, node: usize) -> Vec3 {
-        self.world_matrices(pose)[node].w_axis.truncate()
+        self.world(pose).position(node)
     }
 }
 
 /// Every vertex of `model` skinned with `joints`, in view space.
 pub fn skin_vertices(model: &Model, joints: &[Mat4]) -> Vec<Vec3> {
     model
-        .primitives
+        .meshes
         .iter()
-        .flat_map(|p| &p.vertices)
+        .flat_map(|m| &m.vertices)
         .map(|v| {
             let p = Vec3::from(v.position);
-            (0..4).map(|i| v.weights[i] * joints[v.joints[i] as usize].transform_point3(p)).sum()
+            (0..4).map(|k| v.weights[k] * joints[v.joints[k] as usize].transform_point3(p)).sum()
         })
         .collect()
 }
@@ -153,7 +174,7 @@ mod tests {
     }
 
     #[test]
-    fn hanging_node_keeps_rest_orientation() {
+    fn set_world_overrides_parents() {
         let m = keqing();
         let sk = Skeleton::new(&m);
         let head = sk.bone("head").unwrap();
@@ -167,12 +188,15 @@ mod tests {
             }
             false
         };
-        let hair = sk.spring_roots.iter().copied().find(|&r| under_head(r)).expect("a spring root under the head");
+        let hair = m.springs.iter().map(|c| c.joints[0].node).find(|&r| under_head(r)).expect("a spring root under the head");
         let mut pose = Pose::default();
         pose.rotate(head, Quat::from_rotation_y(45f32.to_radians()));
-        let rest = sk.world_matrices(&Pose::default())[hair].to_scale_rotation_translation().1;
-        pose.hanging.push(hair);
-        let hung = sk.world_matrices(&pose)[hair].to_scale_rotation_translation().1;
-        assert!(rest.angle_between(hung) < 1e-3, "{}", rest.angle_between(hung));
+        let rest = sk.world(&Pose::default()).rotations[hair];
+        let tilt = Quat::from_rotation_x(0.3) * rest;
+        pose.set_world(hair, tilt);
+        let world = sk.world(&pose);
+        assert!(world.rotations[hair].angle_between(tilt) < 1e-3);
+        let from_matrix = world.matrices[hair].to_scale_rotation_translation().1;
+        assert!(from_matrix.angle_between(tilt) < 1e-3, "{}", from_matrix.angle_between(tilt));
     }
 }

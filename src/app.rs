@@ -25,6 +25,7 @@ use crate::{
     animation::Animator,
     geometry::{Rect, Silhouette},
     hyprland,
+    physics::Physics,
     render::{Renderer, Target},
     skeleton::Skeleton,
 };
@@ -75,6 +76,7 @@ pub struct App {
     pub frame_max: Vec3,
     pub skeleton: Skeleton,
     pub animator: Animator,
+    pub physics: Physics,
 
     /// Pointer offset from the surface origin while dragging.
     pub drag: Option<(f64, f64)>,
@@ -96,6 +98,12 @@ impl App {
         Vec3::new(x, y, self.animator.head_position().z + LOOK_DISTANCE)
     }
 
+    /// Tells the physics her surface moved by `(dx, dy)` logical pixels.
+    pub fn surface_moved(&mut self, (dx, dy): (f64, f64)) {
+        let metres = (self.frame_max.y - self.frame_min.y) / self.size.1 as f32;
+        self.physics.shift(Vec3::new(dx as f32, -dy as f32, 0.0) * metres);
+    }
+
     /// Called from the current surface's frame callback and after its first configure.
     pub fn tick(&mut self, qh: &QueueHandle<Self>) {
         let Some(pet) = &self.pet else { return };
@@ -108,7 +116,8 @@ impl App {
         self.animator.look_at(target);
 
         let now = Instant::now();
-        let full_rate = self.drag.is_some() || !self.animator.settled();
+        let full_rate =
+            self.drag.is_some() || !self.animator.settled() || self.physics.moving();
         let pet = self.pet.as_mut().unwrap();
         let surface = pet.surface.wl_surface();
         surface.frame(qh, FrameCallbackData(surface.clone()));
@@ -119,10 +128,13 @@ impl App {
             return;
         }
 
-        self.animator.update((now - self.last_update).as_secs_f32().min(0.1));
+        let dt = (now - self.last_update).as_secs_f32().min(0.1);
+        self.animator.update(dt);
         self.last_update = now;
         self.last_draw = now;
-        let pose = self.animator.pose(&self.skeleton, (now - self.start).as_secs_f32());
+        let mut pose = self.animator.pose(&self.skeleton, (now - self.start).as_secs_f32());
+        self.physics.step(dt, &self.skeleton.world(&pose));
+        self.physics.apply(&mut pose);
         self.renderer.update_joints(&self.skeleton.joint_matrices(&pose));
         // The frame request is committed together with the buffer by `present`.
         self.renderer.draw(&pet.target);

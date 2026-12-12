@@ -90,12 +90,16 @@ impl App {
         let (output, area) = outputs[i].clone();
         let placed = Rect { x: origin.0, y: origin.1, w: self.size.0, h: self.size.1 }.clamp_within(area);
         let Some(pet) = &mut self.pet else { return };
+        let old = pet.origin;
         if pet.output == output {
             set_margin(pet, (placed.x, placed.y));
             pet.surface.commit();
         } else {
             self.switch_output(qh, output, area, (placed.x, placed.y));
         }
+        // The physics treats a big jump (a clamp at an edge, a gap between monitors) as a teleport.
+        let new = self.pet.as_ref().map_or(old, |p| p.origin);
+        self.surface_moved((new.0 - old.0, new.1 - old.1));
     }
 
     /// Recreates her on another output. During a drag the old surface stays mapped, invisible and click-through,
