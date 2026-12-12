@@ -37,10 +37,23 @@ const CHARACTER_HEIGHT: f64 = 500.0;
 /// Horizontal bands in the click-through outline.
 const SILHOUETTE_BANDS: usize = 64;
 
+/**
+`mate [debug] [model]`: in the background, logging to `~/.local/state/mate/mate.log`; with `debug`, in the
+foreground, logging to the terminal too and with debug detail.
+*/
 fn main() {
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
-
-    let path = model_path();
+    let mut args: Vec<_> = std::env::args_os().skip(1).collect();
+    let debug = args.first().is_some_and(|a| a == "debug");
+    if debug {
+        args.remove(0);
+    }
+    shell::daemon::init_log(debug);
+    // Before the daemon leaves the working directory.
+    let path = std::path::absolute(model_path(args.pop())).unwrap_or_else(|e| fail(&format!("bad model path: {e}")));
+    // Before any thread starts, so the fork is sound.
+    if !debug {
+        shell::daemon::daemonize();
+    }
     let started = Instant::now();
     let model = Model::load(&path).unwrap_or_else(|e| fail(&format!("cannot load model: {e}")));
     log::info!("loaded {} in {:.2?}", path.display(), started.elapsed());
@@ -79,7 +92,7 @@ fn main() {
     let ppm = CHARACTER_HEIGHT / (stand_max.y - stand_min.y) as f64;
     let named = Stance::ALL.iter().map(|s| (format!("{s:?}"), stances.frames[s.index()]));
     for (name, (min, max)) in named.chain([("idle actions".to_string(), stances.acting)]) {
-        log::info!("{name}: {:.0}x{:.0}", ((max.x - min.x) as f64 * ppm).ceil(), ((max.y - min.y) as f64 * ppm).ceil());
+        log::debug!("{name}: {:.0}x{:.0}", ((max.x - min.x) as f64 * ppm).ceil(), ((max.y - min.y) as f64 * ppm).ceil());
     }
     let seed = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64);
     let face = Face::new(model.expressions.clone(), model.meshes.len(), seed);
@@ -175,7 +188,7 @@ fn main() {
     if longest.is_some() {
         app.attached = Some((Edge::Bottom, (0.0, 0.0)));
     }
-    log::info!("starting on {} at {:?}", app.output_state.info(&output).and_then(|i| i.name).unwrap_or_default(), origin);
+    log::info!("starting on {} at {:.0}, {:.0}", app.output_state.info(&output).and_then(|i| i.name).unwrap_or_default(), origin.0, origin.1);
     app.pet = Some(app.new_pet(&qh, output, area, origin));
 
     while !app.exit {
@@ -186,9 +199,9 @@ fn main() {
     log::info!("surface closed, exiting");
 }
 
-/// First argument, else the installed default, else the copy in the source tree for development.
-fn model_path() -> PathBuf {
-    if let Some(arg) = std::env::args_os().nth(1) {
+/// The given path, else the installed default, else the copy in the source tree for development.
+fn model_path(arg: Option<std::ffi::OsString>) -> PathBuf {
+    if let Some(arg) = arg {
         return arg.into();
     }
     let installed = Path::new("/usr/share/mate/keqing.vrm");

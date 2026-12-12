@@ -46,7 +46,7 @@ cmd_install() {
 cmd_restart() {
     pkill -x "$BIN" 2>/dev/null || true
     sleep 1
-    setsid -f "$BIN" "$@" >/dev/null 2>&1
+    "$BIN" "$@"
 }
 cmd_run() { cmd_install; cmd_restart "$@"; }
 
