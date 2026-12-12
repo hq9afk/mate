@@ -1,4 +1,4 @@
-//! Mate Engine's clips, baked onto her rig by `tools/bake_clips`: the idle actions, the dragging loop and the sits.
+//! Mate Engine's clips, baked onto her rig by `tools/bake_clips`: the idle actions, the dragging loop and the sit.
 
 use std::path::Path;
 
@@ -7,10 +7,10 @@ use serde_json::Value;
 
 use crate::avatar::skeleton::{Pose, Skeleton, World};
 
-/// The dragging loop's name; every other clip but `BASE_IDLE` and the sits is an idle action.
+/// The dragging loop's name; every other clip but `BASE_IDLE` and `SIT` is an idle action.
 const DRAGGING: &str = "DRAGGING";
-/// The sitting clips' prefix.
-const SIT: &str = "SIT_";
+/// The sitting clip's name.
+const SIT: &str = "SIT";
 /// Mate Engine's base idle (`PET_IDLE`), a breathing loop the procedural idle already covers.
 const BASE_IDLE: &str = "IDLE_01";
 /// Largest gap allowed between the baked T-pose and her own, in metres.
@@ -174,12 +174,12 @@ fn lowest(world: &World, bones: &[usize]) -> f32 {
 pub struct Clips {
     pub dragging: Option<Clip>,
     pub idles: Vec<Clip>,
-    pub sits: Vec<Clip>,
+    pub sit: Option<Clip>,
 }
 
 impl Clips {
     pub fn none() -> Clips {
-        Clips { dragging: None, idles: Vec::new(), sits: Vec::new() }
+        Clips { dragging: None, idles: Vec::new(), sit: None }
     }
 
     /// Loads every `*.json` in `dir`, skipping, with a warning, any that doesn't load.
@@ -195,7 +195,7 @@ impl Clips {
             match Clip::load(&path, sk) {
                 Ok(c) if c.name == DRAGGING => clips.dragging = Some(c),
                 Ok(c) if c.name == BASE_IDLE => {}
-                Ok(c) if c.name.starts_with(SIT) => clips.sits.push(c),
+                Ok(c) if c.name == SIT => clips.sit = Some(c),
                 Ok(c) => clips.idles.push(c),
                 Err(e) => log::warn!("skipping {}: {e}", path.display()),
             }
@@ -203,7 +203,7 @@ impl Clips {
         clips
     }
 
-    /// Measures the soles of every clip but the sits against her rest pose, whose soles are at `rest_soles`.
+    /// Measures the soles of every clip but the sit against her rest pose, whose soles are at `rest_soles`.
     pub fn measure_soles(&mut self, sk: &Skeleton, rest_soles: f32) {
         let feet: Vec<usize> = ["leftFoot", "rightFoot", "leftToes", "rightToes"].iter().filter_map(|n| sk.bone(n)).collect();
         let drop = lowest(&sk.world(&Pose::default()), &feet) - rest_soles;
@@ -212,10 +212,10 @@ impl Clips {
         }
     }
 
-    /// Measures each sit's seat from its pelvis, against `seat`, the seat's height in a pose, taken at its start.
-    pub fn measure_seats(&mut self, sk: &Skeleton, seat: impl Fn(&Pose) -> f32) {
+    /// Measures the sit's seat from its pelvis, against `seat`, the seat's height in a pose, taken at its start.
+    pub fn measure_seat(&mut self, sk: &Skeleton, seat: impl Fn(&Pose) -> f32) {
         let pelvis: Vec<usize> = ["hips", "leftUpperLeg", "rightUpperLeg"].iter().filter_map(|n| sk.bone(n)).collect();
-        for c in &mut self.sits {
+        if let Some(c) = &mut self.sit {
             let start = c.sample(0.0);
             let drop = lowest(&sk.world(&start), &pelvis) - seat(&start);
             c.measure(sk, &pelvis, drop);
@@ -256,7 +256,7 @@ mod tests {
         let sk = Skeleton::new(&m);
         let clips = baked(&sk);
         assert_eq!(clips.idles.len(), 18, "{:?}", clips.idles.iter().map(|c| &c.name).collect::<Vec<_>>());
-        assert_eq!(clips.sits.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["SIT_01", "SIT_02"]);
+        assert_eq!(clips.sit.as_ref().map(|c| c.name.as_str()), Some("SIT"));
         let drag = clips.dragging.as_ref().expect("the dragging clip");
         assert_eq!(drag.nodes.len(), 54);
         // Sampling wraps around: the end of the loop is its start.

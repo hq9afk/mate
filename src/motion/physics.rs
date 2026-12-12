@@ -590,7 +590,7 @@ mod tests {
         println!("skirt vertices {}, leg radii {:?}", probe.skirt.len(), probe.legs.iter().map(|l| l.2).collect::<Vec<_>>());
         let clips = crate::motion::clip::baked(&sk);
         let mut report = Vec::new();
-        for clip in clips.idles.iter().chain(&clips.dragging).chain(&clips.sits) {
+        for clip in clips.idles.iter().chain(&clips.dragging).chain(&clips.sit) {
             let mut ph = ph0.clone();
             let mut worst = 0.0f32;
             for f in 0..(clip.length * 120.0) as usize {

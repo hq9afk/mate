@@ -271,7 +271,7 @@ impl App {
     }
 
     /**
-    Saves her output, position and clip once she rests somewhere new: not held, walking, changing stance or
+    Saves her output, position and stance once she rests somewhere new: not held, walking, changing stance or
     playing an idle action, all of which move her.
     */
     fn save(&mut self) {
@@ -293,8 +293,7 @@ impl App {
             Some(Edge::Right) => waist.0 = a.x + a.w,
             None => {}
         }
-        let clip = self.animator.sit_clip().map(String::from);
-        let saved = Saved { output, waist, attached: self.attached.is_some(), stance, clip };
+        let saved = Saved { output, waist, attached: self.attached.is_some(), stance };
         if self.saved.as_ref() != Some(&saved) {
             saved.store();
             self.saved = Some(saved);

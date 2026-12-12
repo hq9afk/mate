@@ -34,9 +34,9 @@ public static class BakeClips
 {
     const string Controller = "Assets/MATE ENGINE - Animations/AvatarAnimatorControllerV2 1.controller";
     const string DraggingClip = "PET_DRAGGING";
-    // The sitting clips of the `WindowSit` state; its `PET_SIT_05` lies down, so it is left out.
+    // The sitting clip, from the `WindowSit` state; its `PET_SIT_01` was dropped and `PET_SIT_05` lies down.
     const string SitState = "WindowSit";
-    static readonly string[] SitClips = { "PET_SIT_01", "PET_SIT_02" };
+    const string SitClip = "PET_SIT_02";
     const int Fps = 30;
     const int ExpectedIdles = 19;
     static readonly float[] ProbeValues = { -1f, 0.5f, 1f };
@@ -110,7 +110,7 @@ public static class BakeClips
         }
     }
 
-    /// The female idle blend tree's clips in index order without repeats, then the dragging clip, then the sitting clips.
+    /// The female idle blend tree's clips in index order without repeats, then the dragging clip, then the sitting clip.
     static List<AnimationClip> FindClips()
     {
         var controller = AssetDatabase.LoadAssetAtPath<AnimatorController>(Controller)
@@ -133,15 +133,15 @@ public static class BakeClips
         var sitTrees = new List<BlendTree>();
         CollectTrees(sit.motion as BlendTree, sitTrees);
         var sitMotions = sitTrees.SelectMany(t => t.children).Select(c => c.motion).Append(sit.motion).OfType<AnimationClip>().ToList();
-        foreach (var name in SitClips)
-            idles.Add(sitMotions.FirstOrDefault(c => c.name == name) ?? throw new Exception($"no {name} in {SitState}"));
+        idles.Add(sitMotions.FirstOrDefault(c => c.name == SitClip) ?? throw new Exception($"no {SitClip} in {SitState}"));
         return idles;
     }
 
-    /// Mate Engine's clip name without `PET_`, the idles numbered 01 to 19: `PET_IDLE` is 01, `PET_IDLE_UPDATE2_0k` 15 + k.
+    /// Mate Engine's clip name without `PET_`, the idles numbered 01 to 19 (`PET_IDLE` is 01, `PET_IDLE_UPDATE2_0k` 15 + k), the sit `SIT`.
     static string Name(string clip)
     {
         const string idle = "PET_IDLE_", update = "PET_IDLE_UPDATE2_";
+        if (clip == SitClip) return "SIT";
         if (clip == "PET_IDLE") return "IDLE_01";
         if (clip.StartsWith(update)) return $"IDLE_{15 + int.Parse(clip.Substring(update.Length), CultureInfo.InvariantCulture):D2}";
         if (clip.StartsWith(idle)) return $"IDLE_{int.Parse(clip.Substring(idle.Length), CultureInfo.InvariantCulture):D2}";

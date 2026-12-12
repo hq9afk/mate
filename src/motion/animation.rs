@@ -3,7 +3,7 @@ use std::{f32::consts::TAU, rc::Rc};
 use glam::{Quat, Vec2, Vec3};
 
 use crate::{
-    avatar::expression::{morph_weights, random},
+    avatar::expression::morph_weights,
     avatar::model::Model,
     motion::physics::Physics,
     desktop::geometry::Silhouette,
@@ -259,21 +259,21 @@ pub struct Stances {
 impl Stances {
     /**
     Frames every stance, with outlines of `bands` bands. `physics` must be based on the standing `base`. Held,
-    she takes the dragging clip's pose if there is one, and seated the first sit's; standing, her frame covers the
-    idle actions too, whose soles this measures, and seated the sits, whose seats this measures.
+    she takes the dragging clip's pose if there is one, and seated the sit's; standing, her frame covers the
+    idle actions too, whose soles this measures, and seated the sit, whose seat this measures.
     */
     pub fn build(model: &Model, sk: &Skeleton, base: &Pose, physics: &Physics, mut clips: Clips, bands: usize) -> Stances {
         let mut poses: Vec<Pose> = Stance::ALL.iter().map(|&s| stance_pose(sk, base, s)).collect();
         if let Some(d) = &clips.dragging {
             poses[Stance::Lifted.index()] = d.sample(0.0);
         }
-        if let Some(c) = clips.sits.first() {
+        if let Some(c) = &clips.sit {
             poses[Stance::Sit.index()] = c.sample(0.0);
         }
         let waist = contact(model, sk, &poses[Stance::Lifted.index()], Stance::Lifted);
         let soles = contact(model, sk, base, Stance::Stand).y;
         clips.measure_soles(sk, soles);
-        clips.measure_seats(sk, |p| contact(model, sk, p, Stance::Sit).y);
+        clips.measure_seat(sk, |p| contact(model, sk, p, Stance::Sit).y);
         let gait = Gait::new(sk, base, soles);
         /*
         One stance after another: threads would be faster, but their allocator arenas keep about 30 MB of the
@@ -292,7 +292,7 @@ impl Stances {
                 let played: Vec<&Clip> = match s {
                     Stance::Stand => clips.idles.iter().collect(),
                     Stance::Lifted => clips.dragging.iter().collect(),
-                    Stance::Sit => clips.sits.iter().collect(),
+                    Stance::Sit => clips.sit.iter().collect(),
                     _ => Vec::new(),
                 };
                 for clip in played {
@@ -378,8 +378,8 @@ pub struct Animator {
     /// Seconds of animation so far, and when she was last lifted, which the dragging loop plays from.
     clock: f32,
     lifted_since: f32,
-    /// The sit clip she plays seated (an index into `Clips::sits`), and since when.
-    sit: (usize, f32),
+    /// When she last sat down, which the sit clip plays from.
+    sat_since: f32,
     action: Option<Action>,
     sway: Sway,
     head_position: Vec3,
@@ -425,7 +425,7 @@ impl Animator {
             clips: stances.clips.clone(),
             clock: 0.0,
             lifted_since: 0.0,
-            sit: (0, 0.0),
+            sat_since: 0.0,
             action: None,
             sway: Sway::default(),
             head_position,
@@ -470,10 +470,8 @@ impl Animator {
         if stance == Stance::Lifted {
             self.lifted_since = self.clock;
         }
-        if stance == Stance::Sit && !self.clips.sits.is_empty() {
-            // ponytail: seeded from the clock, which is random enough for when she sits down.
-            let r = random(&mut (self.clock.to_bits() as u64 | 1));
-            self.sit = (((r * self.clips.sits.len() as f32) as usize).min(self.clips.sits.len() - 1), self.clock);
+        if stance == Stance::Sit {
+            self.sat_since = self.clock;
         }
         self.stance = stance;
         self.progress = 0.0;
@@ -534,21 +532,9 @@ impl Animator {
         }
     }
 
-    /// Her sit clip and its time, if she has sit clips.
-    /// The name of her sit clip, seated with sit clips.
-    pub fn sit_clip(&self) -> Option<&str> {
-        self.sitting().filter(|_| self.stance == Stance::Sit).map(|(c, _)| c.name.as_str())
-    }
-
-    /// Plays the sit clip called `name` from now, if there is one.
-    pub fn choose_sit(&mut self, name: &str) {
-        if let Some(i) = self.clips.sits.iter().position(|c| c.name == name) {
-            self.sit = (i, self.clock);
-        }
-    }
-
+    /// The sit clip and its time since she sat, if there is one.
     fn sitting(&self) -> Option<(&Clip, f32)> {
-        self.clips.sits.get(self.sit.0).map(|c| (c, self.clock - self.sit.1))
+        self.clips.sit.as_ref().map(|c| (c, self.clock - self.sat_since))
     }
 
     fn base(&self) -> Pose {

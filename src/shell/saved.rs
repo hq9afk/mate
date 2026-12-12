@@ -1,4 +1,4 @@
-//! Where she was, kept across restarts in `state.json` next to the log: her output, position and clip.
+//! Where she was, kept across restarts in `state.json` next to the log: her output, position and stance.
 
 use serde_json::{Value, json};
 
@@ -15,8 +15,6 @@ pub struct Saved {
     /// Whether she is on an edge, the one her stance takes (the bottom for `Stand` and `Sit`).
     pub attached: bool,
     pub stance: Stance,
-    /// The sit clip she plays, seated.
-    pub clip: Option<String>,
 }
 
 impl Saved {
@@ -26,7 +24,6 @@ impl Saved {
             "waist": [self.waist.0, self.waist.1],
             "attached": self.attached,
             "stance": format!("{:?}", self.stance),
-            "clip": self.clip,
         });
         format!("{v:#}\n")
     }
@@ -43,7 +40,6 @@ impl Saved {
                 .into_iter()
                 .filter(|s| !matches!(s, Stance::Lifted | Stance::Walk(_)))
                 .find(|s| format!("{s:?}") == stance)?,
-            clip: v["clip"].as_str().map(String::from),
         })
     }
 
@@ -68,9 +64,9 @@ mod tests {
 
     #[test]
     fn round_trips_and_refuses_passing_stances() {
-        let s = Saved { output: "DP-3".into(), waist: (2600.0, 0.0), attached: true, stance: Stance::Sit, clip: Some("SIT_02".into()) };
+        let s = Saved { output: "DP-3".into(), waist: (2600.0, 0.0), attached: true, stance: Stance::Sit };
         assert_eq!(Saved::parse(&s.to_json()), Some(s.clone()));
-        let cling = Saved { stance: Stance::Cling(Side::Left), clip: None, ..s.clone() };
+        let cling = Saved { stance: Stance::Cling(Side::Left), ..s.clone() };
         assert_eq!(Saved::parse(&cling.to_json()), Some(cling));
         let walking = Saved { stance: Stance::Walk(Side::Left), ..s };
         assert_eq!(Saved::parse(&walking.to_json()), None);
