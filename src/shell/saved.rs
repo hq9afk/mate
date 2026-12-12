@@ -1,4 +1,4 @@
-//! Where she was, kept across restarts in `state.json` next to the log: her output, position and stance.
+//! Where the model was, kept across restarts in `state.json` next to the log: its output, position and stance.
 
 use serde_json::{Value, json};
 
@@ -7,16 +7,10 @@ use crate::{motion::stance::Stance, shell::daemon::state_path};
 #[derive(Debug, Clone, PartialEq)]
 pub struct Saved {
     pub output: String,
-    /**
-    Her waist (`Stances::waist`) in global logical pixels, which no frame size changes. On an edge, the
-    coordinate across it is the edge's own, as placing her on it decides that one.
-    */
-    pub waist: (f64, f64),
-    /// Whether she is on an edge, the one her stance takes (the bottom for `Stand` and `Sit`).
-    pub attached: bool,
+    pub waist: (f64, f64), // global px; on an edge, its coordinate
+    pub attached: bool, // on a bottom edge
     pub stance: Stance,
-    /// Her size, `App::zoom`.
-    pub zoom: f64,
+    pub zoom: f64, // `App::zoom`
 }
 
 impl Saved {
@@ -38,13 +32,12 @@ impl Saved {
             output: v["output"].as_str()?.into(),
             waist: (v["waist"][0].as_f64()?, v["waist"][1].as_f64()?),
             attached: v["attached"].as_bool()?,
-            // Only stances she can rest in come back.
+            // Only stances the model can rest in come back.
             stance: Stance::ALL
                 .into_iter()
                 .filter(|s| !matches!(s, Stance::Lifted | Stance::Walk(_)))
                 .find(|s| format!("{s:?}") == stance)?,
-            // Files from before zooming have none.
-            zoom: v["zoom"].as_f64().unwrap_or(1.0),
+            zoom: v["zoom"].as_f64().unwrap_or(1.0), // none before zooming
         })
     }
 

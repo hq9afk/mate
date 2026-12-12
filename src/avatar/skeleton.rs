@@ -13,10 +13,8 @@ are relative: each one turns its bone, and everything below it, about the bone's
 #[derive(Debug, Clone, Default)]
 pub struct Pose {
     rotations: HashMap<usize, Quat>,
-    /// Absolute view-space rotations that override whatever the node's parents do.
-    world: HashMap<usize, Quat>,
-    /// Moves the whole body in view space, before anything else.
-    pub root: Affine3A,
+    world: HashMap<usize, Quat>, // view-space overrides
+    pub root: Affine3A, // moves the whole body first
 }
 
 impl Pose {
@@ -73,13 +71,10 @@ impl World {
 
 pub struct Skeleton {
     nodes: Vec<Node>,
-    /// Node indices with every parent before its children.
-    order: Vec<usize>,
-    /// Rest-pose rotation of each node in model space.
-    rest_world_rotation: Vec<Quat>,
+    order: Vec<usize>, // parents first
+    rest_world_rotation: Vec<Quat>, // model space
     joints: Vec<Joint>,
-    /// Model space to view space: a half turn for VRM 0.x.
-    facing: Quat,
+    facing: Quat, // model to view; half turn for VRM 0.x
     pub humanoid: HashMap<String, usize>,
 }
 
@@ -117,11 +112,9 @@ impl Skeleton {
     /// World matrices and rotations of every node, in view space.
     pub fn world(&self, pose: &Pose) -> World {
         let mut matrices = vec![Mat4::IDENTITY; self.nodes.len()];
-        // Rotation part of `matrices`, in model space, tracked separately so world overrides can undo parents.
-        let mut world_rotation = vec![Quat::IDENTITY; self.nodes.len()];
+        let mut world_rotation = vec![Quat::IDENTITY; self.nodes.len()]; // model space, to undo parents
         let root = Mat4::from(pose.root) * Mat4::from_quat(self.facing);
-        // View space to model space for world overrides: undo the root turn and the facing.
-        let to_model = (Quat::from_mat3a(&pose.root.matrix3) * self.facing).inverse();
+        let to_model = (Quat::from_mat3a(&pose.root.matrix3) * self.facing).inverse(); // view to model space
         for &n in &self.order {
             let node = &self.nodes[n];
             let (parent, parent_rotation) = match node.parent {

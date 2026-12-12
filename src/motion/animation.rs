@@ -14,14 +14,10 @@ use crate::{
 
 const HEAD_YAW_LIMIT: f32 = 45.0;
 const HEAD_PITCH_LIMIT: f32 = 30.0;
-/// Matches the 10° range of `keqing.vrm`'s bone look-at curves.
-const EYE_LIMIT: f32 = 10.0;
-/// Share of a head turn taken by the neck; the head takes the rest.
-const NECK_SHARE: f32 = 0.4;
-/// Exponential easing rate per second for head and eyes, as in Mate Engine.
-const EASE_RATE: f32 = 10.0;
-/// Head and eyes count as settled within this many degrees of their target.
-const SETTLED: f32 = 0.1;
+const EYE_LIMIT: f32 = 10.0; // °, as `keqing.vrm`'s curves
+const NECK_SHARE: f32 = 0.4; // neck share of a head turn
+const EASE_RATE: f32 = 10.0; // head and eye easing, 1/s
+const SETTLED: f32 = 0.1; // ° from target
 
 const BREATH_PERIOD: f32 = 4.0;
 const CHEST_BREATH: f32 = 1.5;
@@ -32,14 +28,10 @@ const HIP_SWAY: f32 = 1.0;
 const ARM_OUT: f32 = 15.0;
 const ELBOW_BEND: f32 = 10.0;
 
-/// Padding around the reachable bounds, as a share of each side's length.
-const FRAME_PAD: f32 = 0.02;
-/// How long a change of stance takes, in seconds.
-pub const TRANSITION: f32 = 0.25;
-/// How long an idle action takes to fade in and out, in seconds: Mate Engine's `IDLE_TRANSITION_TIME`.
-pub const ACTION_FADE: f32 = 1.0;
-/// Clip samples per second of clip in the frame of `Stand` (idle actions) and `Lifted` (the dragging loop).
-const CLIP_FRAMING: f32 = 1.0;
+const FRAME_PAD: f32 = 0.02; // share of each side
+pub const TRANSITION: f32 = 0.25; // s per stance change
+pub const ACTION_FADE: f32 = 1.0; // s; ME's `IDLE_TRANSITION_TIME`
+const CLIP_FRAMING: f32 = 1.0; // clip samples/s when framing
 
 /// Arms lowered from the T-pose, elbows slightly bent. Spring chains are left to the physics.
 pub fn base_pose(sk: &Skeleton) -> Pose {
@@ -90,16 +82,14 @@ fn compose(sk: &Skeleton, base: &Pose, breath: f32, sway: f32, head: Vec2, eyes:
     p
 }
 
-/// Directions spring joints can lean furthest along: each way along each axis.
-pub const LEANS: [Vec3; 6] = [Vec3::X, Vec3::NEG_X, Vec3::Y, Vec3::NEG_Y, Vec3::Z, Vec3::NEG_Z];
+pub const LEANS: [Vec3; 6] = [Vec3::X, Vec3::NEG_X, Vec3::Y, Vec3::NEG_Y, Vec3::Z, Vec3::NEG_Z]; // lean axes
 
 /// Body leans and limb lags `(lean, limbs)` at the sway's limits, for `Lifted` when `moving`; else just none.
 fn sway_extremes(stance: Stance, moving: bool) -> Vec<(Vec2, Vec2)> {
     if stance != Stance::Lifted || !moving {
         return vec![(Vec2::ZERO, Vec2::ZERO)];
     }
-    // Limbs given past their limits, which `apply_lean` clamps them to.
-    let limbs = ARM_LIMIT.max(LEG_LIMIT) * 4.0;
+    let limbs = ARM_LIMIT.max(LEG_LIMIT) * 4.0; // past limits; clamped
     let mut out = vec![(Vec2::ZERO, Vec2::ZERO)];
     for (x, y) in [(1.0, 1.0), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0)] {
         let lean = LEAN_LIMIT * Vec2::new(x, y);
@@ -109,8 +99,7 @@ fn sway_extremes(stance: Stance, moving: bool) -> Vec<(Vec2, Vec2)> {
     out
 }
 
-/// Cycle phases whose poses bound a walking cycle: each limb at either end and in the middle.
-const CYCLE_EXTREMES: [f32; 4] = [0.0, 0.25 * TAU, 0.5 * TAU, 0.75 * TAU];
+const CYCLE_EXTREMES: [f32; 4] = [0.0, 0.25 * TAU, 0.5 * TAU, 0.75 * TAU]; // phases bounding a walk
 
 /**
 Every pose the animator and physics can reach in `stance` at their limits: each animation extreme (and sway
@@ -237,21 +226,14 @@ const EMPTY: (Vec3, Vec3) = (Vec3::MAX, Vec3::MIN);
 /// What every stance needs, indexed by `Stance::index`.
 pub struct Stances {
     pub poses: Vec<Pose>,
-    /// Physics bases (`Physics::rebase`).
-    pub bases: Vec<Vec<Quat>>,
-    /// View-space box covering everything the stance can reach.
-    pub frames: Vec<(Vec3, Vec3)>,
-    /// `Stand`'s frame with every idle action, which the surface takes only while one plays.
-    pub acting: (Vec3, Vec3),
-    /// The click-through outline of the stance at rest, and the view-space box it is normalised to.
-    pub outlines: Vec<(Silhouette, (Vec3, Vec3))>,
-    /// The point that meets an edge (`stance::contact`).
-    pub contacts: Vec<Vec3>,
-    /// Where the pointer holds her and the sway pivots.
-    pub waist: Vec3,
-    /// Seat and soles while lifted, which decide sitting and landing.
-    pub lifted_seat: Vec3,
-    pub lifted_feet: Vec3,
+    pub bases: Vec<Vec<Quat>>, // `Physics::rebase`
+    pub frames: Vec<(Vec3, Vec3)>, // view box of all reach
+    pub acting: (Vec3, Vec3), // `Stand` frame with idle actions
+    pub outlines: Vec<(Silhouette, (Vec3, Vec3))>, // click outline at rest, its box
+    pub contacts: Vec<Vec3>, // `stance::contact`
+    pub waist: Vec3, // grab point, sway pivot
+    pub lifted_seat: Vec3, // decides sitting
+    pub lifted_feet: Vec3, // decides landing
     pub gait: Gait,
     pub clips: Rc<Clips>,
 }
@@ -259,7 +241,7 @@ pub struct Stances {
 impl Stances {
     /**
     Frames every stance, with outlines of `bands` bands. `physics` must be based on the standing `base`. Held,
-    she takes the dragging clip's pose if there is one, and seated the sit's; standing, her frame covers the
+    the model takes the dragging clip's pose if there is one, and seated the sit's; standing, its frame covers the
     idle actions too, whose soles this measures, and seated the sit, whose seat this measures.
     */
     pub fn build(model: &Model, sk: &Skeleton, base: &Pose, physics: &Physics, mut clips: Clips, bands: usize) -> Stances {
@@ -314,7 +296,7 @@ impl Stances {
                     Silhouette::add(&mut bands_of, normalised);
                 });
                 let outline = (Silhouette::from_bands(bands_of), rest);
-                // Standing, the idle actions get a frame of their own, so she isn't drawn bigger than she is.
+                // Standing, the idle actions get a frame of their own, so the model isn't drawn bigger than it is.
                 let (frame, acting) = if s == Stance::Stand { (without_clips, frame) } else { (frame, EMPTY) };
                 (bases, padded(frame), outline, contact(model, sk, pose, s), padded(acting))
             })
@@ -358,28 +340,19 @@ pub struct Animator {
     gait: Gait,
     waist: Vec3,
     stance: Stance,
-    /**
-    The base pose, physics bases and contact a transition starts from, with how planted, how lifted and how
-    much in her cycle she was.
-    */
-    from: Pose,
+    from: Pose, // transition start
     from_bases: Vec<Quat>,
     from_contact: Vec3,
     from_share: Vec3,
-    /// Transition progress, 0 to 1, and how long the transition takes.
-    progress: f32,
-    duration: f32,
-    /// Every stance the current transition passes through, which the frame must cover.
-    covered: Vec<Stance>,
-    /// The last stance with a cycle, which eases out after she leaves it, and its phase in radians.
-    cycling: Stance,
-    phase: f32,
+    progress: f32, // 0 to 1
+    duration: f32, // s
+    covered: Vec<Stance>, // stances the frame must cover
+    cycling: Stance, // last cycling stance, easing out
+    phase: f32, // rad
     clips: Rc<Clips>,
-    /// Seconds of animation so far, and when she was last lifted, which the dragging loop plays from.
-    clock: f32,
-    lifted_since: f32,
-    /// When she last sat down, which the sit clip plays from.
-    sat_since: f32,
+    clock: f32, // s of animation
+    lifted_since: f32, // drag loop start
+    sat_since: f32, // sit clip start
     action: Option<Action>,
     sway: Sway,
     head_position: Vec3,
@@ -436,7 +409,7 @@ impl Animator {
         }
     }
 
-    /// How planted (legs countering the hip sway), how lifted (swaying) and how much in her cycle a stance is.
+    /// How planted (legs countering the hip sway), how lifted (swaying) and how much in its cycle a stance is.
     fn share_of(stance: Stance) -> Vec3 {
         Vec3::new(stance.planted() as u8 as f32, (stance == Stance::Lifted) as u8 as f32, stance.cycles() as u8 as f32)
     }
@@ -454,7 +427,7 @@ impl Animator {
         &self.covered
     }
 
-    /// Eases into `stance` over `duration` seconds, from wherever she is, even mid-transition.
+    /// Eases into `stance` over `duration` seconds, from wherever the model is, even mid-transition.
     pub fn set_stance(&mut self, stance: Stance, duration: f32) {
         if stance == self.stance {
             return;
@@ -509,7 +482,7 @@ impl Animator {
     }
 
     /**
-    How much of her pose is a clip, 0 to 1: the idle action's weight, or how lifted she is when held plays the
+    How much of the pose is a clip, 0 to 1: the idle action's weight, or how lifted the model is when held plays the
     dragging loop.
     */
     fn mocap(&self, share: Vec3) -> f32 {
@@ -523,7 +496,7 @@ impl Animator {
         Some((&self.clips.idles[a.clip], self.clock - a.start, smoothstep(a.weight)))
     }
 
-    /// `stance`'s base pose now: held, the dragging loop where it has got to; seated, her sit clip.
+    /// `stance`'s base pose now: held, the dragging loop where it has got to; seated, the sit clip.
     fn stance_base(&self, stance: Stance) -> Pose {
         match (&self.clips.dragging, self.sitting()) {
             (Some(d), _) if stance == Stance::Lifted => d.sample(self.clock - self.lifted_since),
@@ -532,7 +505,7 @@ impl Animator {
         }
     }
 
-    /// The sit clip and its time since she sat, if there is one.
+    /// The sit clip and its time since the model sat, if there is one.
     fn sitting(&self) -> Option<(&Clip, f32)> {
         self.clips.sit.as_ref().map(|c| (c, self.clock - self.sat_since))
     }
@@ -551,8 +524,8 @@ impl Animator {
     }
 
     /**
-    The view-space point that meets her edge now, eased from the last stance's during a transition. An idle
-    action moves her soles, so its own sole height is eased in with it; seated, the sit clip's seat leads.
+    The view-space point that meets the edge now, eased from the last stance's during a transition. An idle
+    action moves the soles, so its own sole height is eased in with it; seated, the sit clip's seat leads.
     */
     pub fn contact(&self) -> Vec3 {
         let mut to = self.contacts[self.stance.index()];
@@ -566,7 +539,7 @@ impl Animator {
         c
     }
 
-    /// Puts the contact at the current stance's at once, for a stance a drag placed her in.
+    /// Puts the contact at the current stance's at once, for a stance a drag placed the model in.
     pub fn snap_contact(&mut self) {
         self.from_contact = self.contacts[self.stance.index()];
     }
@@ -588,9 +561,9 @@ impl Animator {
     }
 
     /**
-    Advances `dt` seconds: eases head and eyes, runs the transition, and sways with her surface moving at
-    `velocity` logical pixels per second. `moved` is how far, in metres, she walked, which advances
-    her cycle.
+    Advances `dt` seconds: eases head and eyes, runs the transition, and sways with the surface moving at
+    `velocity` logical pixels per second. `moved` is how far, in metres, the model walked, which advances
+    the cycle.
     */
     pub fn update(&mut self, dt: f32, velocity: Vec2, moved: f32) {
         let k = 1.0 - (-EASE_RATE * dt).exp();
@@ -691,7 +664,7 @@ mod tests {
         let mut a = Animator::new(&sk, &st, Stance::Stand);
         a.set_stance(Stance::Lifted, TRANSITION);
         assert_eq!(a.covered(), [Stance::Stand, Stance::Lifted]);
-        // Halfway, a second change starts from where she is.
+        // Halfway, a second change starts from where the model is.
         a.update(TRANSITION / 2.0, Vec2::ZERO, 0.0);
         a.set_stance(Stance::Sit, TRANSITION);
         assert_eq!(a.covered(), [Stance::Stand, Stance::Lifted, Stance::Sit]);
@@ -700,7 +673,7 @@ mod tests {
             a.update(1.0 / 60.0, Vec2::ZERO, 0.0);
         }
         assert_eq!(a.covered(), [Stance::Sit]);
-        // Seated, the sit clip plays from when she sat.
+        // Seated, the sit clip plays from when the model sat.
         let (clip, t) = a.sitting().unwrap();
         assert!((t - 0.5).abs() < 1e-4, "{t}");
         let (got, want) = (sk.joint_matrices(&a.base()), sk.joint_matrices(&clip.sample(t)));
@@ -758,8 +731,7 @@ mod tests {
         pose
     }
 
-    /// Walking speed in the frame tests, in metres per second; faster than she moves.
-    const WALK: f32 = 1.0;
+    const WALK: f32 = 1.0; // m/s, faster than the model's
 
     #[test]
     fn sampled_poses_stay_inside_frames() {

@@ -1,6 +1,6 @@
 /*!
-What she does by herself when not held: on a bottom edge she idles, walks and plays idle actions; in mid-air she
-idles and plays idle actions. Seated, which only a drag does, she stays seated. The pointer over her pauses it all.
+What the model does by itself when not held: on a bottom edge it idles, walks and plays idle actions; in mid-air it
+idles and plays idle actions. Seated, which only a drag does, it stays seated. The pointer over it pauses it all.
 */
 
 use crate::{
@@ -9,63 +9,49 @@ use crate::{
     motion::stance::{Side, Stance},
 };
 
-/// Seconds she idles before doing something.
-const IDLE: (f32, f32) = (8.0, 20.0);
-/// Share of choices on a bottom edge that are walks; the rest are idle actions.
-const WALK_SHARE: f32 = 0.5;
-/// How long an idle action plays at full weight, in seconds: Mate Engine's `IDLE_SWITCH_TIME`.
-const ACTION_HOLD: f32 = 10.0;
-/// How far one walk goes, in logical pixels.
-const WALK_DISTANCE: (f64, f64) = (150.0, 600.0);
-/// Walking speed in metres per second.
-const WALK_SPEED: f64 = 0.5;
-/// How close, in logical pixels, she comes to the end of an edge's outer stretch.
-const EDGE_MARGIN: f64 = 20.0;
-/// How long sitting down and standing up take, in seconds.
-pub const SETTLE: f32 = 0.6;
+const IDLE: (f32, f32) = (8.0, 20.0); // s idle before acting
+const WALK_SHARE: f32 = 0.5; // walks vs idle actions
+const ACTION_HOLD: f32 = 10.0; // s at full weight; ME's `IDLE_SWITCH_TIME`
+const WALK_DISTANCE: (f64, f64) = (150.0, 600.0); // px per walk
+const WALK_SPEED: f64 = 0.5; // m/s
+const EDGE_MARGIN: f64 = 20.0; // px kept from stretch ends
+pub const SETTLE: f32 = 0.6; // s to sit or stand up
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum State {
     /// Idle until this time.
     Idle(f32),
-    /// Sitting, until a drag lifts her.
+    /// Sitting, until a drag lifts the model.
     Sit,
     /// Playing idle action `clip` until this time.
     Act { until: f32, clip: usize },
-    /// Walking: `dir` is -1 towards the left and 1 towards the right, `left` is how many pixels remain, and `since` is when she started or last resumed.
+    /// Walking: `dir` is -1 towards the left and 1 towards the right, `left` is how many pixels remain, and `since` is when it started or last resumed.
     Move { dir: f64, left: f64, since: f32 },
 }
 
-/// Where she is, as the behaviour needs it.
+/// Where the model is, as the behaviour needs it.
 pub struct Ctx {
-    /// Whether she is on a bottom edge rather than in mid-air.
-    pub attached: bool,
+    pub attached: bool, // on a bottom edge, not mid-air
     pub hovered: bool,
-    /// Pixels from her outline to each end of the edge's outer stretch: towards its start, then its end.
-    pub room: (f64, f64),
+    pub room: (f64, f64), // px to stretch start, end
 }
 
 /// What to do this frame.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Step {
     pub stance: Stance,
-    /// Pixels to move along the edge, signed as `State::Move::dir`.
-    pub moved: f64,
-    /// The idle action to play, an index into `Clips::idles`; `None` fades any out.
-    pub action: Option<usize>,
+    pub moved: f64, // px along the edge, signed
+    pub action: Option<usize>, // into `Clips::idles`; `None` fades out
 }
 
 pub struct Behaviour {
     state: State,
-    /// Her own clock, which stops while she is paused.
-    t: f32,
+    t: f32, // own clock; stops when paused
     paused: bool,
     rng: u64,
-    /// How many idle actions there are, and the last one played.
-    actions: usize,
-    last: Option<usize>,
-    /// Logical pixels per metre, kept equal to `App::ppm`.
-    pub ppm: f64,
+    actions: usize, // idle action count
+    last: Option<usize>, // last played
+    pub ppm: f64, // = `App::ppm`
 }
 
 /// Walking towards `dir`.
@@ -91,7 +77,7 @@ impl Behaviour {
     }
 
     /**
-    Starts over from `stance`, which something else put her in: sitting stays seated, anything else idles.
+    Starts over from `stance`, which something else put the model in: sitting stays seated, anything else idles.
     */
     pub fn reset(&mut self, stance: Stance) {
         self.state = if stance == Stance::Sit {
@@ -101,7 +87,7 @@ impl Behaviour {
         };
     }
 
-    /// Whether she is walking, which needs the full frame rate.
+    /// Whether the model is walking, which needs the full frame rate.
     pub fn moving(&self) -> bool {
         !self.paused && matches!(self.state, State::Move { .. })
     }
@@ -112,7 +98,7 @@ impl Behaviour {
         self.paused = ctx.hovered;
         if ctx.hovered {
             /*
-            Stop where she is; a walk ramps up again when she carries on.
+            Stop where the model is; a walk ramps up again when it carries on.
             An idle action fades out and carries on after.
             */
             return match &mut self.state {
@@ -211,7 +197,7 @@ mod tests {
     const ACTIONS: usize = 18;
     const DT: f32 = 1.0 / 60.0;
 
-    /// She stands at `x` on a bottom edge from 0 to `end`, with no width of her own.
+    /// The model stands at `x` on a bottom edge from 0 to `end`, with no width of its own.
     fn bottom(x: f64, end: f64) -> Ctx {
         Ctx { attached: true, hovered: false, room: (x, end - x) }
     }
@@ -293,7 +279,7 @@ mod tests {
                 assert!(x >= EDGE_MARGIN - 1e-6 && x <= end - EDGE_MARGIN + 1e-6, "seed {seed}: {x}");
                 if step.moved != 0.0 {
                     first.get_or_insert(step.moved);
-                    // Never faster than her walking speed.
+                    // Never faster than the walking speed.
                     assert!(step.moved.abs() <= WALK_SPEED * PPM * DT as f64 + 1e-9);
                 }
             }

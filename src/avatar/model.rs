@@ -6,8 +6,7 @@ use glam::{Mat4, Quat, Vec3};
 pub struct Vertex {
     pub position: [f32; 3],
     pub uv: [f32; 2],
-    /// Indices into `Model::joints`.
-    pub joints: [u16; 4],
+    pub joints: [u16; 4], // into `Model::joints`
     pub weights: [f32; 4],
 }
 
@@ -21,8 +20,7 @@ pub enum AlphaMode {
 #[derive(Debug, Clone)]
 pub struct Material {
     pub color: [f32; 4],
-    /// Index into `Model::images`.
-    pub image: Option<usize>,
+    pub image: Option<usize>, // into `Model::images`
     pub alpha: AlphaMode,
 }
 
@@ -35,24 +33,21 @@ pub struct Primitive {
 /// One vertex set, shared by its primitives, with its morph targets.
 pub struct Mesh {
     pub vertices: Vec<Vertex>,
-    /// Position delta of every vertex, per morph target.
-    pub targets: Vec<Vec<Vec3>>,
+    pub targets: Vec<Vec<Vec3>>, // per-target vertex deltas
     pub primitives: Vec<Primitive>,
 }
 
 /// A morph target an expression drives, at `weight` (`0..=1`) when the expression is fully on.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Bind {
-    /// Index into `Model::meshes`.
-    pub mesh: usize,
+    pub mesh: usize, // into `Model::meshes`
     pub target: usize,
     pub weight: f32,
 }
 
 #[derive(Debug, Clone)]
 pub struct Expression {
-    /// VRM 0.x preset names (`blink`, `joy`, `a`, ...), or the group's own name for custom ones.
-    pub name: String,
+    pub name: String, // VRM 0.x preset or custom name
     pub binds: Vec<Bind>,
 }
 
@@ -62,8 +57,7 @@ pub struct SpringJoint {
     pub stiffness: f32,
     pub drag: f32,
     pub radius: f32,
-    /// Direction times power.
-    pub gravity: Vec3,
+    pub gravity: Vec3, // direction × power
 }
 
 /// Joints in order from the root; each joint's tail is the next joint, or a virtual tail for the last.
@@ -99,15 +93,11 @@ pub struct Model {
     pub meshes: Vec<Mesh>,
     pub images: Vec<Image>,
     pub nodes: Vec<Node>,
-    /// Every skin's joints concatenated; vertex joint indices point here.
-    pub joints: Vec<Joint>,
-    /// Humanoid bone name (`hips`, `leftUpperArm`, ...) to node index.
-    pub humanoid: HashMap<String, usize>,
-    /// Spring-bone chains (hair, skirt, accessories). A chain's root may hang from another chain's joint.
-    pub springs: Vec<SpringChain>,
+    pub joints: Vec<Joint>, // all skins; vertex joints index here
+    pub humanoid: HashMap<String, usize>, // bone name to node
+    pub springs: Vec<SpringChain>, // hair, skirt, accessories
     pub expressions: Vec<Expression>,
-    /// VRM 0.x models face `-Z`; VRM 1.0 models face `+Z`.
-    pub vrm0: bool,
+    pub vrm0: bool, // faces `-Z`, else `+Z`
 }
 
 impl Model {
@@ -164,8 +154,7 @@ impl Model {
         }
 
         let mut meshes = Vec::new();
-        // glTF mesh index to its entries in `meshes`.
-        let mut mesh_map: HashMap<usize, Vec<usize>> = HashMap::new();
+        let mut mesh_map: HashMap<usize, Vec<usize>> = HashMap::new(); // glTF mesh to `meshes` entries
         for node in doc.nodes() {
             let Some(mesh) = node.mesh() else { continue };
             // A mesh without a skin follows its own node rigidly: give it a one-joint skin.
@@ -256,8 +245,7 @@ fn vrm0_expressions(vrm: &serde_json::Value) -> RawExpressions {
         .collect()
 }
 
-/// VRM 1.0 preset names that differ from VRM 0.x, which `Face` uses.
-const VRM1_NAMES: [(&str, &str); 11] = [
+const VRM1_NAMES: [(&str, &str); 11] = [ // VRM 1.0 to 0.x names
     ("happy", "joy"),
     ("sad", "sorrow"),
     ("relaxed", "fun"),
@@ -302,7 +290,7 @@ fn vrm0_springs(vrm: &serde_json::Value, children: &[Vec<usize>]) -> Vec<SpringC
         let f = |k: &str, default: f64| g[k].as_f64().unwrap_or(default) as f32;
         let d = &g["gravityDir"];
         let dir = Vec3::new(d["x"].as_f64().unwrap_or(0.0) as f32, d["y"].as_f64().unwrap_or(-1.0) as f32, d["z"].as_f64().unwrap_or(0.0) as f32);
-        // ponytail: gravity direction taken as view space; the x and z signs may be off for sideways gravity.
+        // Gravity is read as view space, so its x and z signs may be off for sideways gravity.
         let joint = |node| SpringJoint {
             node,
             stiffness: f("stiffiness", 1.0),
@@ -330,7 +318,7 @@ fn vrm0_springs(vrm: &serde_json::Value, children: &[Vec<usize>]) -> Vec<SpringC
     chains
 }
 
-// ponytail: a VRM 1.0 spring's last joint is only a tail there; here it is simulated too, with a virtual tail.
+// A VRM 1.0 spring's last joint is only a tail there; here it is simulated too, with a virtual tail.
 fn vrm1_springs(spring: &serde_json::Value) -> Vec<SpringChain> {
     arr(&spring["springs"])
         .map(|s| SpringChain {

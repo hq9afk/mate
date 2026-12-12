@@ -1,4 +1,4 @@
-//! Whole-body stances: their base poses, the point of each that meets an edge, and the sway while she is held.
+//! Whole-body stances: their base poses, the point of each that meets an edge, and the sway while the model is held.
 
 use std::collections::HashSet;
 
@@ -49,7 +49,7 @@ impl Stance {
         Stance::ALL.iter().position(|&s| s == self).unwrap()
     }
 
-    /// Whether her feet are on the ground, so the legs counter the hip sway.
+    /// Whether the feet are on the ground, so the legs counter the hip sway.
     pub fn planted(self) -> bool {
         matches!(self, Stance::Stand | Stance::Walk(_))
     }
@@ -60,23 +60,15 @@ impl Stance {
     }
 }
 
-/// How far her body turns towards where she walks, in degrees.
-pub const WALK_YAW: f32 = 60.0;
-/// Thigh swing either way while walking, in degrees.
-const WALK_THIGH: f32 = 25.0;
-/// Most the swinging knee bends while walking, in degrees.
-const WALK_KNEE: f32 = 40.0;
-/// Arm swing either way while walking, in degrees.
-const WALK_ARM: f32 = 15.0;
+pub const WALK_YAW: f32 = 60.0; // ° turned towards the walk
+const WALK_THIGH: f32 = 25.0; // ° thigh swing
+const WALK_KNEE: f32 = 40.0; // ° max knee bend
+const WALK_ARM: f32 = 15.0; // ° arm swing
 
-/// Knee bend while the legs dangle, in degrees.
-const DANGLE_KNEE: f32 = 15.0;
-/// Thighs forward of vertical while the legs dangle, in degrees.
-const DANGLE_THIGH: f32 = 10.0;
-/// Feet pointed down while the legs dangle, in degrees.
-const DANGLE_FOOT: f32 = 40.0;
-/// Extra arm opening while lifted, in degrees.
-const LIFTED_ARMS: f32 = 10.0;
+const DANGLE_KNEE: f32 = 15.0; // ° knee bend
+const DANGLE_THIGH: f32 = 10.0; // ° thighs forward
+const DANGLE_FOOT: f32 = 40.0; // ° feet down
+const LIFTED_ARMS: f32 = 10.0; // ° arm opening
 
 /// Unit vector from degrees off straight down (`-Y`) towards `+Z`, spread `out` towards side `sx`.
 fn leg_dir(sx: f32, forward: f32, out: f32) -> Vec3 {
@@ -162,8 +154,7 @@ pub fn contact(model: &Model, sk: &Skeleton, pose: &Pose, stance: Stance) -> Vec
         return sk.bone("spine").map_or(Vec3::ZERO, |s| sk.position(pose, s));
     }
     let points = skin_vertices(model, &sk.joint_matrices(pose), None);
-    // Each vertex's most weighted node.
-    let owners = model.meshes.iter().flat_map(|m| {
+    let owners = model.meshes.iter().flat_map(|m| { // most weighted node per vertex
         m.vertices.iter().map(|v| {
             let k = (0..4).max_by(|&a, &b| v.weights[a].total_cmp(&v.weights[b])).unwrap();
             model.joints[v.joints[k] as usize].node
@@ -172,8 +163,7 @@ pub fn contact(model: &Model, sk: &Skeleton, pose: &Pose, stance: Stance) -> Vec
     let springs: HashSet<usize> = model.springs.iter().flat_map(|c| c.joints.iter().map(|j| j.node)).collect();
     let bones = |names: &[&str]| -> Vec<usize> { names.iter().filter_map(|n| sk.bone(n)).collect() };
     let seat = bones(&["hips", "leftUpperLeg", "rightUpperLeg"]);
-    // Seat: hips and thighs with their helper bones, not the skirt or anything below the knees.
-    let on_seat = |n: usize| {
+    let on_seat = |n: usize| { // hips, thighs, helpers; no skirt
         let mut m = n;
         while !seat.contains(&m) {
             if springs.contains(&m) || sk.humanoid.values().any(|&b| b == m) {
@@ -200,11 +190,9 @@ pub fn contact(model: &Model, sk: &Skeleton, pose: &Pose, stance: Stance) -> Vec
 /// What the walking cycle needs from the rig, measured once.
 #[derive(Clone)]
 pub struct Gait {
-    /// Hip joint to soles while standing, in metres.
-    leg: f32,
-    /// `(thigh, knee)` of each leg, and each upper arm.
-    legs: Vec<(usize, usize)>,
-    arms: Vec<usize>,
+    leg: f32, // m, hip to soles
+    legs: Vec<(usize, usize)>, // (thigh, knee)
+    arms: Vec<usize>, // upper arms
 }
 
 impl Gait {
@@ -226,7 +214,7 @@ impl Gait {
     }
 
     /**
-    How far, in metres, her surface moves per full walking cycle: with this, planted feet keep still against
+    How far, in metres, the surface moves per full walking cycle: with this, planted feet keep still against
     the edge. Each foot moves back twice its reach during its half of the cycle, seen turned away by the yaw.
     */
     pub fn stride(&self) -> f32 {
@@ -236,28 +224,26 @@ impl Gait {
 
 /**
 Adds the moving part of `stance` at cycle `phase` (radians), scaled by `amount` (0 to 1): stepping legs and
-swinging arms for `Walk`. Turns are in her own, turned, frame.
+swinging arms for `Walk`. Turns are in the model's own, turned, frame.
 */
 pub fn cycle(pose: &mut Pose, stance: Stance, phase: f32, amount: f32, gait: &Gait) {
     if amount < 1e-4 {
         return;
     }
     let (s, c) = phase.sin_cos();
-    // Left and right alternate.
-    let alternate = |k: usize| if k == 0 { 1.0 } else { -1.0 };
+    let alternate = |k: usize| if k == 0 { 1.0 } else { -1.0 }; // left, right
     match stance {
         Stance::Walk(_) => {
             for (k, &(thigh, knee)) in gait.legs.iter().enumerate() {
                 let forward = alternate(k) * s * WALK_THIGH * amount;
-                // The leg swinging forwards bends its knee.
-                let bend = (alternate(k) * c).max(0.0) * WALK_KNEE * amount;
+                let bend = (alternate(k) * c).max(0.0) * WALK_KNEE * amount; // forward leg bends
                 pose.rotate(thigh, Quat::from_rotation_x(-forward.to_radians()));
                 pose.rotate(knee, Quat::from_rotation_x(bend.to_radians()));
             }
             for (k, &arm) in gait.arms.iter().enumerate() {
                 pose.rotate(arm, Quat::from_rotation_x((alternate(k) * s * WALK_ARM * amount).to_radians()));
             }
-            // Straight legs spread apart lower the hips; drop her so the planted sole stays on the ground.
+            // Straight legs spread apart lower the hips; drop the model so the planted sole stays on the ground.
             let drop = gait.leg * (1.0 - (WALK_THIGH * s * amount).to_radians().cos());
             pose.root = Affine3A::from_translation(Vec3::NEG_Y * drop) * pose.root;
         }
@@ -271,34 +257,30 @@ an underdamped spring, and arms and legs lag the other way.
 */
 #[derive(Debug, Clone, Default)]
 pub struct Sway {
-    /// Side lean (about `Z`) and forward lean (about `X`), in degrees, and their rates.
-    lean: Vec2,
-    rate: Vec2,
+    lean: Vec2, // ° side (`Z`), forward (`X`)
+    rate: Vec2, // °/s
     filtered: Vec2,
     limbs: Vec2,
     weight: f32,
 }
 
-/// Mate Engine's constants, per pixel of motion per frame at 60 Hz.
-const LEAN_PER_PX: Vec2 = Vec2::new(0.25, 0.15);
+const LEAN_PER_PX: Vec2 = Vec2::new(0.25, 0.15); // ME's, per px per 60 Hz frame
 pub const LEAN_LIMIT: Vec2 = Vec2::new(25.0, 12.0);
 const SPRING_HZ: f32 = 2.6;
 const DAMPING: f32 = 0.35;
 const FILTER_RATE: f32 = 12.0;
 const LIMB_RATE: f32 = 6.0;
-/// Share of the lag arms and legs take, and their limits in degrees.
-const LIMB_SHARE: f32 = 0.5;
-pub const ARM_LIMIT: Vec2 = Vec2::new(18.0, 8.0);
-pub const LEG_LIMIT: Vec2 = Vec2::new(12.0, 6.0);
+const LIMB_SHARE: f32 = 0.5; // limb share of the lag
+pub const ARM_LIMIT: Vec2 = Vec2::new(18.0, 8.0); // °
+pub const LEG_LIMIT: Vec2 = Vec2::new(12.0, 6.0); // °
 const FADE_IN: f32 = 8.0;
 const FADE_OUT: f32 = 16.0;
-/// Integration step; the spring is stiff enough to need more than one per slow frame.
-const SUBSTEP: f32 = 1.0 / 120.0;
+const SUBSTEP: f32 = 1.0 / 120.0; // s; stiff spring
 
 impl Sway {
     /**
     Advances by `dt` seconds with the surface moving at `velocity` logical pixels per second (`y` down).
-    `active` while she is held.
+    `active` while the model is held.
     */
     pub fn update(&mut self, dt: f32, velocity: Vec2, active: bool) {
         let n = (dt / SUBSTEP).ceil().max(1.0) as u32;
@@ -307,7 +289,7 @@ impl Sway {
         let w = SPRING_HZ * std::f32::consts::TAU;
         for _ in 0..n {
             self.filtered += (per_frame - self.filtered) * (1.0 - (-FILTER_RATE * h).exp());
-            // Moving right leans her top right and trails her legs left; moving down pitches her back.
+            // Moving right leans the top right and trails the legs left; moving down pitches the model back.
             let target = if active {
                 Vec2::new(-self.filtered.x * LEAN_PER_PX.x, self.filtered.y * LEAN_PER_PX.y).clamp(-LEAN_LIMIT, LEAN_LIMIT)
             } else {
@@ -328,7 +310,7 @@ impl Sway {
             || self.weight > 1e-3 && self.weight < 1.0 - 1e-3
     }
 
-    /// Adds the sway, scaled by `share`, to `pose`, turning her about view-space `waist`.
+    /// Adds the sway, scaled by `share`, to `pose`, turning the model about view-space `waist`.
     pub fn apply(&self, sk: &Skeleton, pose: &mut Pose, waist: Vec3, share: f32) {
         let w = self.weight * share;
         if w > 1e-4 {
@@ -391,7 +373,7 @@ mod tests {
         let gait = Gait::new(&sk, &base, contact(&m, &sk, &base, Stance::Stand).y);
         let head = sk.bone("head").unwrap();
         let walk = stance_pose(&sk, &base, Stance::Walk(Side::Right));
-        // Her face points right of the viewer.
+        // The face points right of the viewer.
         let turn = sk.world(&walk).rotations[head] * sk.world(&base).rotations[head].inverse();
         assert!((turn * Vec3::Z).x > 0.8, "{}", turn * Vec3::Z);
         let forward = Quat::from_rotation_y(WALK_YAW.to_radians()) * Vec3::Z;

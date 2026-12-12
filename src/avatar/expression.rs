@@ -3,22 +3,17 @@ use crate::avatar::model::Expression;
 /// Per mesh, the active morph targets and their weights.
 pub type MorphWeights = Vec<Vec<(usize, f32)>>;
 
-/// Most morph targets one mesh blends at once; the shader's uniform holds this many.
-pub const MAX_ACTIVE: usize = 16;
+pub const MAX_ACTIVE: usize = 16; // morphs blended per mesh; shader's limit
 
 const BLINK_CLOSE: f32 = 0.06;
 const BLINK_HOLD: f32 = 0.04;
 const BLINK_OPEN: f32 = 0.10;
 const BLINK: f32 = BLINK_CLOSE + BLINK_HOLD + BLINK_OPEN;
-/// Seconds between blinks, drawn uniformly from this range.
-const BLINK_GAP: (f32, f32) = (2.0, 6.0);
+const BLINK_GAP: (f32, f32) = (2.0, 6.0); // s between blinks
 const DOUBLE_BLINK_CHANCE: f32 = 0.2;
-/// Gap between the two blinks of a double blink.
-const DOUBLE_BLINK_GAP: f32 = 0.1;
-/// Seconds a reaction takes to fully ease in or out.
-const REACTION_EASE: f32 = 0.25;
-/// How long she looks happy after being put down.
-const PUT_DOWN: f32 = 1.5;
+const DOUBLE_BLINK_GAP: f32 = 0.1; // s between a double blink
+const REACTION_EASE: f32 = 0.25; // s to ease a reaction
+const PUT_DOWN: f32 = 1.5; // s happy after put down
 
 /**
 Morph weights for expressions on at the given strengths. Binds that hit the same target add up, clamped
@@ -63,13 +58,11 @@ pub struct Face {
     t: f32,
     blink_start: f32,
     next_blink: f32,
-    /// The scheduled blink is the second of a double blink.
-    second: bool,
+    second: bool, // next blink is a double
     hovered: bool,
     dragging: bool,
     released_at: f32,
-    /// Current weights of `joy`, `Surprised` and `fun`.
-    reactions: [f32; 3],
+    reactions: [f32; 3], // `joy`, `Surprised`, `fun` weights
     rng: u64,
 }
 
@@ -172,11 +165,23 @@ mod tests {
     use crate::avatar::model::Bind;
 
     fn expr(name: &str, binds: &[(usize, f32)]) -> Expression {
-        Expression { name: name.into(), binds: binds.iter().map(|&(target, weight)| Bind { mesh: 0, target, weight }).collect() }
+        Expression {
+            name: name.into(),
+            binds: binds.iter().map(|&(target, weight)| Bind { mesh: 0, target, weight }).collect(),
+        }
     }
 
     fn face() -> Face {
-        Face::new(vec![expr("blink", &[(0, 1.0)]), expr("joy", &[(1, 1.0)]), expr("Surprised", &[(2, 1.0)]), expr("fun", &[(3, 1.0)])], 1, 42)
+        Face::new(
+            vec![
+                expr("blink", &[(0, 1.0)]),
+                expr("joy", &[(1, 1.0)]),
+                expr("Surprised", &[(2, 1.0)]),
+                expr("fun", &[(3, 1.0)]),
+            ],
+            1,
+            42,
+        )
     }
 
     fn weight(w: &MorphWeights, target: usize) -> f32 {

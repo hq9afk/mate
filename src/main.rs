@@ -32,10 +32,8 @@ use motion::{
 use render::{Renderer, WaylandHandles};
 use shell::{app::App, saved::Saved, surface};
 
-/// Character height in logical pixels.
-const CHARACTER_HEIGHT: f64 = 500.0;
-/// Horizontal bands in the click-through outline.
-const SILHOUETTE_BANDS: usize = 64;
+const CHARACTER_HEIGHT: f64 = 500.0; // px
+const SILHOUETTE_BANDS: usize = 64; // rows in the click outline
 
 /**
 `mate [debug] [model]`: in the background, logging to `~/.local/state/mate/mate.log`; with `debug`, in the
@@ -69,13 +67,13 @@ fn main() {
         log::debug!("collider on node {}: radius {:.3} m, length {:.3} m", c.node, c.radius, c.a.distance(c.b));
     }
     let mut physics = Physics::new(&model, &skeleton, &base, colliders);
-    // Start settled, so nothing jumps when she first appears.
+    // Start settled, so nothing jumps when the model first appears.
     physics.pre_roll(1.0, &skeleton.world(&base));
 
     /*
     Each stance's frame covers every pose the animator and physics can reach in it, so it never needs
-    rebuilding while she moves. Its click-through outline covers her with hair and skirt at rest: a clickable
-    box around everywhere they could swing would catch clicks meant for windows beside her.
+    rebuilding while the model moves. Its click-through outline covers the model with hair and skirt at rest: a
+    clickable box around everywhere they could swing would catch clicks meant for windows beside it.
     */
     let started = Instant::now();
     let clips = Clips::load(&path.parent().unwrap_or(Path::new(".")).join("clips"), &skeleton);
@@ -92,8 +90,7 @@ fn main() {
     let actions = stances.clips.idles.len();
     log::info!("framed the reach of every stance and expression in {:.2?}", started.elapsed());
     let (stand_min, stand_max) = stances.frames[Stance::Stand.index()];
-    // Pixels per metre, the same in every stance: standing, she is `CHARACTER_HEIGHT` tall with her reach.
-    let ppm = CHARACTER_HEIGHT / (stand_max.y - stand_min.y) as f64;
+    let ppm = CHARACTER_HEIGHT / (stand_max.y - stand_min.y) as f64; // px/m, all stances
     let named = Stance::ALL.iter().map(|s| (format!("{s:?}"), stances.frames[s.index()]));
     for (name, (min, max)) in named.chain([("idle actions".to_string(), stances.acting)]) {
         log::debug!("{name}: {:.0}x{:.0}", ((max.x - min.x) as f64 * ppm).ceil(), ((max.y - min.y) as f64 * ppm).ceil());
@@ -117,8 +114,7 @@ fn main() {
         .unwrap_or_else(|_| fail("zwlr_layer_shell_v1 is not available; mate needs a wlroots-style compositor such as Hyprland"));
     let display = NonNull::new(conn.backend().display_ptr() as *mut c_void).expect("null wl_display");
 
-    // The GPU is chosen against a bare, role-less surface, which exists only for that.
-    let probe = compositor.create_surface(&qh);
+    let probe = compositor.create_surface(&qh); // bare surface to pick the GPU
     /*
     SAFETY: `probe` outlives the target made from it (dropped on the next line), and the display lives until
     the end of `main`.
@@ -195,7 +191,7 @@ fn main() {
     let areas: Vec<_> = outputs.iter().map(|(_, a)| *a).collect();
     let named = |s: &Saved| outputs.iter().position(|(o, _)| app.output_state.info(o).and_then(|i| i.name).as_deref() == Some(&s.output));
     let (output, area, origin) = match saved.and_then(|s| named(&s).map(|i| (i, s))) {
-        // Where she was: the frame keeps her waist in place as it resizes, and `follow_edge` puts her on her edge.
+        // Where the model was: the frame keeps the waist in place as it resizes; `follow_edge` puts it on its edge.
         Some((i, s)) => {
             app.animator = Animator::new(&app.skeleton, &app.stances, s.stance);
             app.behaviour.reset(s.stance);

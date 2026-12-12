@@ -35,62 +35,43 @@ use crate::{
     shell::surface::{output_areas, set_margin},
 };
 
-/// How far in front of her head, in metres, the cursor is imagined. Smaller makes her turn more readily.
-const LOOK_DISTANCE: f32 = 0.6;
-/// Minimum time between idle frames: 30 frames per second.
-const IDLE_FRAME: Duration = Duration::from_millis(33);
+const LOOK_DISTANCE: f32 = 0.6; // m before the head; smaller turns more
+const IDLE_FRAME: Duration = Duration::from_millis(33); // 30 fps when idle
 
-/// How long she must be held before she attaches to an edge, after Mate Engine.
-pub const SNAP_HOLD: Duration = Duration::from_secs(1);
-/// After leaving an edge, how long until she can attach again.
-pub const UNSNAP_COOLDOWN: Duration = Duration::from_millis(300);
-/// How close, in logical pixels, her seat or outline must come to an edge to attach while held.
-pub const SIT_SNAP: f64 = 25.0;
-/// How far the pointer must pull away from where she attached to lift her off.
-pub const UNSNAP: f64 = 50.0;
-/// How close her feet must be to a bottom edge on release to stand on it.
-pub const SNAP: f64 = 40.0;
+pub const SNAP_HOLD: Duration = Duration::from_secs(1); // held this long to attach
+pub const UNSNAP_COOLDOWN: Duration = Duration::from_millis(300); // before attaching again
+pub const SIT_SNAP: f64 = 25.0; // px from seat to edge to attach
+pub const UNSNAP: f64 = 50.0; // px pull to lift off
+pub const SNAP: f64 = 40.0; // px from feet to edge to land
 
-/// Zoom change per wheel notch, as Mate Engine's `scrollSensitivity`.
-pub const ZOOM_STEP: f64 = 0.1;
-/// Scroll distance of one wheel notch in `wl_pointer` axis units.
-pub const NOTCH: f64 = 15.0;
+pub const ZOOM_STEP: f64 = 0.1; // per notch; ME's `scrollSensitivity`
+pub const NOTCH: f64 = 15.0; // `wl_pointer` axis units
 pub const ZOOM_MIN: f64 = 0.5;
 pub const ZOOM_MAX: f64 = 2.0;
 
-/// Shortest a drag lasts, as Mate Engine's `dragLockTimer`: a quick click still shows her held.
-pub const DRAG_LOCK: Duration = Duration::from_millis(300);
+pub const DRAG_LOCK: Duration = Duration::from_millis(300); // shortest drag; ME's `dragLockTimer`
 
 /**
-She is held: where the pointer holds her, relative to her waist, and since when. As in Mate Engine, the grab
-point stays where she was pressed.
+The model is held: where the pointer holds the model, relative to its waist, and since when. As in Mate Engine, the grab
+point stays where the model was pressed.
 */
 pub struct Drag {
-    /// Pointer minus waist, in logical pixels, when pressed.
-    pub offset: (f64, f64),
+    pub offset: (f64, f64), // pointer minus waist, px
     pub since: Instant,
-    /// The button came up within `DRAG_LOCK`; she is let go when it runs out.
-    pub released: bool,
+    pub released: bool, // let go when `DRAG_LOCK` ends
 }
 
 /// A character-sized layer surface on one output.
 pub struct PetSurface {
-    // `target` holds a `wgpu` surface built on `surface`'s `wl_surface`, so it must drop first.
-    pub target: Target,
+    pub target: Target, // on `surface`; drops first
     pub surface: LayerSurface,
     pub output: WlOutput,
-    /// The output's logical rectangle in global coordinates.
-    pub area: Rect,
-    /// Global logical position of the surface's top-left corner.
-    pub origin: (f64, f64),
+    pub area: Rect, // output's global rect
+    pub origin: (f64, f64), // global top-left
     pub scale: i32,
     pub configured: bool,
     pub frame_pending: bool,
-    /**
-    Whether a buffer was ever presented. Until then the compositor sends no frame callbacks, so the first
-    frame must always be drawn.
-    */
-    pub drawn: bool,
+    pub drawn: bool, // presented once; no callbacks before
 }
 
 pub struct App {
@@ -102,27 +83,19 @@ pub struct App {
     pub display: NonNull<c_void>,
     pub pointer: Option<WlPointer>,
 
-    /// `None` only until the outputs are known at startup.
-    pub pet: Option<PetSurface>,
-    /// The surface that holds the pointer grab after a drag crossed to another output; dropped on release.
-    pub grab: Option<PetSurface>,
+    pub pet: Option<PetSurface>, // `None` until outputs are known
+    pub grab: Option<PetSurface>, // holds the grab across outputs
     pub renderer: Renderer,
 
-    /// Surface size in logical pixels, for `frame`.
-    pub size: (f64, f64),
-    /// View-space box the renderer maps onto the surface, and the one a requested resize will bring.
-    pub frame: (Vec3, Vec3),
-    pub pending_frame: Option<(Vec3, Vec3)>,
-    /// Logical pixels per metre, the same in every frame: `base_ppm * zoom`.
-    pub ppm: f64,
-    /// `ppm` at zoom 1.
-    pub base_ppm: f64,
+    pub size: (f64, f64), // px
+    pub frame: (Vec3, Vec3), // view box on the surface
+    pub pending_frame: Option<(Vec3, Vec3)>, // after the requested resize
+    pub ppm: f64, // px/m: `base_ppm * zoom`
+    pub base_ppm: f64, // at zoom 1
     pub zoom: f64,
-    /// The `ppm` the current frame was applied with; differs from `ppm` until a zoom's resize lands.
-    pub shown_ppm: f64,
+    pub shown_ppm: f64, // current frame's `ppm`
     pub stances: Stances,
-    /// Per stance, the click-through outline and the view-space box it is normalised to.
-    pub outlines: Vec<(Silhouette, (Vec3, Vec3))>,
+    pub outlines: Vec<(Silhouette, (Vec3, Vec3))>, // per stance: click outline, its box
     pub skeleton: Skeleton,
     pub animator: Animator,
     pub physics: Physics,
@@ -130,17 +103,12 @@ pub struct App {
     pub behaviour: Behaviour,
 
     pub drag: Option<Drag>,
-    /// Set while she stands or sits on a bottom edge: where the pointer was when she attached during a drag.
-    pub attached: Option<(f64, f64)>,
-    /// What rounding the surface's origin to whole pixels left out, so slow moves along an edge add up.
-    pub carry: (f64, f64),
+    pub attached: Option<(f64, f64)>, // on a bottom edge; pointer where the model attached
+    pub carry: (f64, f64), // sub-pixel rest of `origin`
     pub unsnapped: Option<Instant>,
-    /// Surface motion in logical pixels since the last drawn frame, for the sway.
-    pub motion: (f64, f64),
-    /// Last pointer position over the surface, the look target when Hyprland can't say where the cursor is.
-    pub pointer_local: Option<(f64, f64)>,
-    /// What was last saved, written again only when it changes.
-    pub saved: Option<Saved>,
+    pub motion: (f64, f64), // px since last frame, for sway
+    pub pointer_local: Option<(f64, f64)>, // look target without Hyprland
+    pub saved: Option<Saved>, // last written
 
     pub start: Instant,
     pub last_draw: Instant,
@@ -149,7 +117,7 @@ pub struct App {
 }
 
 impl App {
-    /// Surface-local logical pixels to the view-space point she looks at.
+    /// Surface-local logical pixels to the view-space point the model looks at.
     fn look_point(&self, (lx, ly): (f64, f64)) -> Vec3 {
         let (min, max) = self.frame;
         let x = min.x + (lx / self.ppm) as f32;
@@ -169,8 +137,7 @@ impl App {
 
     /// Surface size in logical pixels for `frame`.
     pub fn size_of(&self, (min, max): (Vec3, Vec3)) -> (f64, f64) {
-        // Less a hair, so a frame already fitted to whole pixels keeps its size.
-        let px = |m: f32| (m as f64 * self.ppm - 1e-3).ceil();
+        let px = |m: f32| (m as f64 * self.ppm - 1e-3).ceil(); // less a hair keeps fitted sizes
         (px(max.x - min.x), px(max.y - min.y))
     }
 
@@ -182,21 +149,21 @@ impl App {
         Rect { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }
     }
 
-    /// Tells the physics her surface moved by `(dx, dy)` logical pixels.
+    /// Tells the physics the surface moved by `(dx, dy)` logical pixels.
     pub fn surface_moved(&mut self, (dx, dy): (f64, f64)) {
         let metres = (1.0 / self.ppm) as f32;
         self.physics.shift(Vec3::new(dx as f32, -dy as f32, 0.0) * metres);
         self.motion = (self.motion.0 + dx, self.motion.1 + dy);
     }
 
-    /// Sets her size, clamped to `ZOOM_MIN..=ZOOM_MAX`; the next `tick` resizes the surface.
+    /// Sets the model's size, clamped to `ZOOM_MIN..=ZOOM_MAX`; the next `tick` resizes the surface.
     pub fn set_zoom(&mut self, zoom: f64) {
         self.zoom = zoom.clamp(ZOOM_MIN, ZOOM_MAX);
         self.ppm = self.base_ppm * self.zoom;
         self.behaviour.ppm = self.ppm;
     }
 
-    /// Starts easing into `stance` over `duration` seconds; her click-through outline changes at once.
+    /// Starts easing into `stance` over `duration` seconds; the click-through outline changes at once.
     pub fn set_stance(&mut self, stance: Stance, duration: f32) {
         if stance == self.animator.stance() {
             return;
@@ -209,7 +176,7 @@ impl App {
 
     /// Called from the current surface's frame callback and after its first configure.
     pub fn tick(&mut self, qh: &QueueHandle<Self>) {
-        // Pointer events stop once the cursor outruns her outline or crosses a monitor, so follow it every frame too.
+        // Pointer events stop once the cursor outruns the outline or crosses a monitor, so follow it every frame too.
         if self.drag.as_ref().is_some_and(|d| !d.released)
             && let Some((x, y)) = hyprland::cursor_pos()
         {
@@ -220,8 +187,7 @@ impl App {
             return;
         }
         let origin = pet.origin;
-        // The cursor counts only on her own output.
-        let cursor = hyprland::cursor_pos().map(|(x, y)| (x as f64, y as f64));
+        let cursor = hyprland::cursor_pos().map(|(x, y)| (x as f64, y as f64)); // own output only
         let local = match cursor {
             Some((x, y)) => pet.area.contains(x, y).then(|| (x - origin.0, y - origin.1)),
             None => self.pointer_local,
@@ -287,8 +253,8 @@ impl App {
     }
 
     /**
-    Saves her output, position and stance once she rests somewhere new: not held, walking, changing stance or
-    playing an idle action, all of which move her.
+    Saves the model's output, position and stance once it rests somewhere new: not held, walking, changing stance
+    or playing an idle action, all of which move it.
     */
     fn save(&mut self) {
         let stance = self.animator.stance();
@@ -304,9 +270,8 @@ impl App {
         let Some(pet) = &self.pet else { return };
         let Some(output) = self.output_state.info(&pet.output).and_then(|i| i.name) else { return };
         let w = self.px(self.stances.waist);
-        // With the sub-pixel `carry`, so restarts don't drift by rounding.
-        let mut waist = (pet.origin.0 + self.carry.0 + w.0, pet.origin.1 + self.carry.1 + w.1);
-        // Across her edge only the edge counts: a sit clip moves her seat, and with it the surface, all the time.
+        let mut waist = (pet.origin.0 + self.carry.0 + w.0, pet.origin.1 + self.carry.1 + w.1); // carry: no drift
+        // Across the edge only the edge counts: a sit clip moves its seat, and with it the surface, all the time.
         if self.attached.is_some() {
             waist.1 = pet.area.y + pet.area.h;
         }
@@ -318,8 +283,8 @@ impl App {
     }
 
     /**
-    Runs her behaviour while she is not held, on an edge or in mid-air: sets her stance and idle action, and
-    returns how many pixels she moves along the edge this frame.
+    Runs the behaviour while the model is not held, on an edge or in mid-air: sets its stance and idle action, and
+    returns how many pixels the model moves along the edge this frame.
     */
     fn behave(&mut self, dt: f32) -> f64 {
         if self.drag.is_some() {
@@ -340,7 +305,7 @@ impl App {
         step.moved
     }
 
-    /// Pixels from her outline to each end of the bottom edge's outer stretch she is on.
+    /// Pixels from the model's outline to each end of the bottom edge's outer stretch the model is on.
     fn room(&self) -> (f64, f64) {
         let none = (0.0, 0.0);
         let Some(pet) = &self.pet else { return none };
@@ -356,7 +321,7 @@ impl App {
     }
 
     /**
-    On an edge and not held: moves her `moved` pixels along it, keeping her contact on it as it eases between
+    On an edge and not held: moves the model `moved` pixels along it, keeping its contact on it as it eases between
     stances.
     */
     fn follow_edge(&mut self, moved: f64) {

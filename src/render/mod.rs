@@ -11,22 +11,18 @@ use crate::{
 
 const SAMPLES: u32 = 4;
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
-/// `position`, `uv`, `joints` (4 × `u16`) and `weights`.
-const VERTEX_STRIDE: u64 = 12 + 8 + 8 + 16;
-/// `vertex_count`, `active`, padding, then `MAX_ACTIVE` target indices and `MAX_ACTIVE` weights.
-const MORPH_UNIFORM: usize = 16 + 8 * MAX_ACTIVE;
+const VERTEX_STRIDE: u64 = 12 + 8 + 8 + 16; // `position`, `uv`, `joints`, `weights`
+const MORPH_UNIFORM: usize = 16 + 8 * MAX_ACTIVE; // count, active, pad, indices, weights
 
 struct GpuMesh {
     vertices: wgpu::Buffer,
     vertex_count: u32,
-    /// `None` for a mesh without morph targets.
-    morphs: Option<wgpu::Buffer>,
+    morphs: Option<wgpu::Buffer>, // `None` without targets
     morph_bind_group: wgpu::BindGroup,
 }
 
 struct GpuPrimitive {
-    /// Index into `Renderer::meshes`.
-    mesh: usize,
+    mesh: usize, // into `Renderer::meshes`
     indices: wgpu::Buffer,
     index_count: u32,
     bind_group: wgpu::BindGroup,
@@ -66,8 +62,7 @@ pub struct Renderer {
     camera: wgpu::Buffer,
     camera_bind_group: wgpu::BindGroup,
     meshes: Vec<GpuMesh>,
-    /// Drawn in order: opaque, mask, then blend.
-    primitives: Vec<GpuPrimitive>,
+    primitives: Vec<GpuPrimitive>, // opaque, mask, blend
 }
 
 impl Renderer {
@@ -148,8 +143,7 @@ impl Renderer {
                         attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2, 2 => Uint16x4, 3 => Float32x4],
                     })],
                 },
-                // No culling: MToon materials often draw both faces even when glTF says single-sided.
-                primitive: wgpu::PrimitiveState::default(),
+                primitive: wgpu::PrimitiveState::default(), // no culling: MToon is two-sided
                 depth_stencil: Some(wgpu::DepthStencilState {
                     format: DEPTH_FORMAT,
                     depth_write_enabled: Some(!blend),
@@ -263,7 +257,7 @@ impl Renderer {
         order.sort_by_key(|(_, p)| match p.material.alpha {
             AlphaMode::Opaque => 0,
             AlphaMode::Mask(_) => 1,
-            // ponytail: blend primitives drawn unsorted; sort back to front if a model shows wrong overlap.
+            // Blend primitives are drawn unsorted; sort back to front if a model overlaps wrongly.
             AlphaMode::Blend => 2,
         });
         let primitives = order
@@ -527,7 +521,7 @@ mod tests {
 
 /// Uploads an sRGB texture with a full mip chain, so the model doesn't shimmer when drawn far smaller than its textures.
 fn upload_texture(device: &wgpu::Device, queue: &wgpu::Queue, img: &Image) -> wgpu::TextureView {
-    // ponytail: box filter in sRGB space on the CPU; move to a GPU blit if load time matters.
+    // Box filter in sRGB space on the CPU; a GPU blit would load faster.
     let (mut w, mut h) = (img.width, img.height);
     let mut level = img.pixels.clone();
     let mut data = level.clone();

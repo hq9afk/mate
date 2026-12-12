@@ -6,36 +6,18 @@ use crate::{
     avatar::skeleton::{Pose, Skeleton, World, skin_vertices},
 };
 
-/// Most a joint may turn away from its base-pose direction, in degrees. `extreme_poses` tilts chains this far.
-pub const CONE: f32 = 30.0;
+pub const CONE: f32 = 30.0; // ° max turn from base
 const STEP: f32 = 1.0 / 60.0;
-/// Most steps per frame; a longer stall is dropped rather than caught up.
-const MAX_STEPS: u32 = 6;
-/// A surface jump longer than this, in metres, carries the hair along instead of swinging it.
-const TELEPORT: f32 = 0.3;
-/// VRM 0.x tail length past a leaf joint, in metres.
-const VIRTUAL_TAIL: f32 = 0.07;
-/**
-A step that moves no tail further than this relative to its joint, in metres, counts as at rest. Above the
-idle sway, where her forearms and thighs nudge the skirt up to about 2.9 mm per step, so idle frames stay at
-30 per second.
-*/
-const MOVING: f32 = 3e-3;
-/**
-`gravity` for arm-carried joints the file gives none (all of `keqing.vrm`'s), so sleeves droop.
-Equal to her `stiffness` of 1, level cloth sags 45°, capped by `CONE`. Tuning knob: raise for heavier cloth.
-*/
-const GRAVITY: Vec3 = Vec3::new(0.0, -1.0, 0.0);
-/// A joint's hit radius covers this percentile of its vertices' distances from its segment.
-const PANEL_PERCENTILE: usize = 90;
-/// Room a widened joint leaves to the body in the base pose, in metres.
-const REST_CLEARANCE: f32 = 0.005;
-/// Most of a thigh's swing a skirt chain next to it takes. Tuning knob: lower for stiffer cloth.
-const FOLLOW: f32 = 0.8;
-/// How far past a thigh's surface a skirt chain still follows it, fading to nothing, in metres.
-const FOLLOW_RANGE: f32 = 0.15;
-/// Chains hanging from these bones get an `anchor` and follow them every step (sleeves).
-const CARRIED_BY: [&str; 8] =
+const MAX_STEPS: u32 = 6; // per frame; rest dropped
+const TELEPORT: f32 = 0.3; // m jump that carries hair
+const VIRTUAL_TAIL: f32 = 0.07; // m past a VRM 0.x leaf
+const MOVING: f32 = 3e-3; // m per step; above idle skirt nudges
+const GRAVITY: Vec3 = Vec3::new(0.0, -1.0, 0.0); // for arm cloth with none; knob
+const PANEL_PERCENTILE: usize = 90; // of vertex distances, for hit radius
+const REST_CLEARANCE: f32 = 0.005; // m from body at rest
+const FOLLOW: f32 = 0.8; // skirt share of thigh swing; knob
+const FOLLOW_RANGE: f32 = 0.15; // m past a thigh, fading
+const CARRIED_BY: [&str; 8] = // sleeves follow these
     ["leftShoulder", "leftUpperArm", "leftLowerArm", "leftHand", "rightShoulder", "rightUpperArm", "rightLowerArm", "rightHand"];
 
 #[derive(Debug, Clone, Copy)]
@@ -49,39 +31,21 @@ enum Parent {
 #[derive(Clone)]
 struct Joint {
     node: usize,
-    /**
-    The bone its chain hangs from, carrying `base` every step: set for chains on an arm (`CARRIED_BY`) and joints
-    embedded in a limb (arm twist bones). Free cloth has none.
-    */
-    anchor: Option<usize>,
+    anchor: Option<usize>, // bone carrying `base`; arm chains
     parent: Option<Parent>,
-    /**
-    Chain roots are pulled towards their base-pose world direction, other joints towards their rest relative
-    to their parent.
-    */
-    anchored: bool,
-    /// From the parent joint, in the parent's world rotation (for `Parent::Joint`).
-    offset: Vec3,
-    /// Towards the tail, in the joint's own world rotation.
-    axis: Vec3,
+    anchored: bool, // root: pulled to base direction
+    offset: Vec3, // from parent joint, parent's frame
+    axis: Vec3, // to tail, own frame
     length: f32,
-    /// How far along the axis the mesh it moves reaches, at least `length`: the segment that collides.
-    reach: f32,
-    /// World rotation relative to the parent's in the base pose.
-    rest_relative: Quat,
-    /// World rotation in the base pose, relative to the `anchor`'s if there is one.
-    base: Quat,
+    reach: f32, // colliding length, ≥ `length`
+    rest_relative: Quat, // to parent, base pose
+    base: Quat, // base pose, relative to `anchor`
     stiffness: f32,
     drag: f32,
     radius: f32,
     gravity: Vec3,
-    /**
-    Indices into `Physics::colliders` this joint starts inside, so ignores: those on the bone its chain hangs
-    from, and any its tail is inside in the T-pose (an arm twist bone's tail runs down the forearm).
-    */
-    ignore: Vec<usize>,
-    /// Set for skirt chains (hanging from the hips): the thighs turn their base.
-    follow: Option<Follow>,
+    ignore: Vec<usize>, // colliders it starts inside
+    follow: Option<Follow>, // skirt: thighs turn its base
     tail: Vec3,
     prev_tail: Vec3,
     position: Vec3,
@@ -100,8 +64,7 @@ struct Follow {
 struct Leg {
     hip: usize,
     knee: usize,
-    /// Hip to knee in the base pose.
-    base_dir: Vec3,
+    base_dir: Vec3, // hip to knee
     radius: f32,
 }
 
@@ -139,7 +102,7 @@ impl Joint {
 }
 
 /**
-VRM spring bones (the UniVRM 0.x algorithm) in view space that moves with her surface, with chain roots
+VRM spring bones (the UniVRM 0.x algorithm) in view space that moves with the model's surface, with chain roots
 anchored to the base pose, a cone limit and body colliders.
 */
 #[derive(Clone)]
@@ -147,14 +110,10 @@ pub struct Physics {
     joints: Vec<Joint>,
     colliders: Vec<Collider>,
     legs: Vec<Leg>,
-    /// Unsimulated time, below one step.
-    time: f32,
-    /// How far her surface moved, in metres, since the last step.
-    pending: Vec3,
-    /// Furthest a tail moved in the last step.
-    moved: f32,
-    /// Most a joint may turn from its base direction, in radians.
-    cone: f32,
+    time: f32, // unsimulated, < 1 step
+    pending: Vec3, // m moved since last step
+    moved: f32, // max tail move last step
+    cone: f32, // rad
 }
 
 impl Physics {
@@ -259,7 +218,7 @@ impl Physics {
             .collect()
     }
 
-    /// Her surface moved by `d` metres in view space.
+    /// The model's surface moved by `d` metres in view space.
     pub fn shift(&mut self, d: Vec3) {
         self.pending += d;
     }
@@ -337,7 +296,7 @@ impl Physics {
             };
             let rest_dir = rest * j.axis;
             let base_dir = base * j.axis;
-            // Her surface moved, so in her space the tails move the other way.
+            // The surface moved, so in the model's space the tails move the other way.
             j.tail -= shift;
             j.prev_tail -= shift;
 
@@ -374,7 +333,7 @@ impl Physics {
             }
             let dir = (next - position) / j.length;
 
-            // Measured against the joint, so being carried along by her breathing doesn't count as moving.
+            // Measured against the joint, so being carried along by the breathing doesn't count as moving.
             self.moved = self.moved.max((next - position).distance(j.tail - j.position));
             j.prev_tail = j.tail;
             j.tail = next;
@@ -456,8 +415,7 @@ mod tests {
     use super::*;
     use crate::{motion::animation::base_pose, motion::colliders, avatar::model::keqing};
 
-    /// Most a segment may sink, since two passes don't always clear neighbouring colliders.
-    const SINK: f32 = 0.01;
+    const SINK: f32 = 0.01; // max sink; 2 passes may not clear
 
     fn setup() -> (Model, Skeleton, Pose, Physics) {
         let m = keqing();

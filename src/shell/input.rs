@@ -18,8 +18,7 @@ use crate::{
     shell::surface::output_areas,
 };
 
-/// `BTN_LEFT` from `linux/input-event-codes.h`.
-const BTN_LEFT: u32 = 0x110;
+const BTN_LEFT: u32 = 0x110; // `linux/input-event-codes.h`
 
 impl SeatHandler for App {
     fn seat_state(&mut self) -> &mut SeatState {
@@ -86,7 +85,7 @@ impl PointerHandler for App {
                     let offset = (gx - surface_origin.0 - waist.0, gy - surface_origin.1 - waist.1);
                     self.drag = Some(Drag { offset, since: Instant::now(), released: false });
                     self.carry = (0.0, 0.0);
-                    // Seated, she slides along her edge and lifts only once pulled `UNSNAP` up off it.
+                    // Seated, the model slides along its edge and lifts only once pulled `UNSNAP` up off it.
                     let seated = self.animator.stance() == Stance::Sit && self.attached.is_some();
                     if seated {
                         self.attached = Some((gx, gy));
@@ -105,7 +104,7 @@ impl PointerHandler for App {
                         self.release(qh);
                     }
                 }
-                // Scrolling up grows her, as in Mate Engine; not while she is held.
+                // Scrolling up grows the model, as in Mate Engine; not while held.
                 PointerEventKind::Axis { vertical, .. } if current && self.drag.is_none() && vertical.absolute != 0.0 => {
                     self.set_zoom(self.zoom - vertical.absolute / NOTCH * ZOOM_STEP);
                 }
@@ -117,15 +116,14 @@ impl PointerHandler for App {
 
 impl App {
     /**
-    She is held and the pointer is at global `cursor`: follow it, attaching to an edge she is brought close to
+    The model is held and the pointer is at global `cursor`: follow it, attaching to an edge it is brought close to
     and leaving it when pulled away.
     */
     pub fn drag_to(&mut self, qh: &QueueHandle<Self>, cursor: (f64, f64)) {
         let Some(drag) = &self.drag else { return };
         let (off, held) = (drag.offset, drag.since.elapsed());
         let waist = self.px(self.stances.waist);
-        // Where the surface goes if she just hangs from the pointer.
-        let free = (cursor.0 - off.0 - waist.0, cursor.1 - off.1 - waist.1);
+        let free = (cursor.0 - off.0 - waist.0, cursor.1 - off.1 - waist.1); // hanging from the pointer
         let outputs = output_areas(&self.output_state);
         let areas: Vec<Rect> = outputs.iter().map(|(_, a)| *a).collect();
         let Some(i) = area_at(&areas, cursor.0, cursor.1) else { return };
@@ -147,7 +145,7 @@ impl App {
         }
 
         let origin = if self.attached.is_some() {
-            // Settled seated, by her live contact (a sit clip's seat), else by the stance's.
+            // Settled seated, by its live contact (a sit clip's seat), else by the stance's.
             let settled = self.animator.stance() == Stance::Sit && self.animator.eased() >= 1.0;
             let contact = self.px(if settled { self.animator.contact() } else { self.stances.contacts[Stance::Sit.index()] });
             on_edge(areas[i], contact, free)
@@ -158,8 +156,8 @@ impl App {
     }
 
     /**
-    Let go: on an edge she stays; with her feet near a bottom edge she stands on it; anywhere else she stands
-    where she is. Her behaviour starts over from there.
+    Let go: on an edge the model stays; with its feet near a bottom edge it stands on it; anywhere else it stands
+    where it is. Its behaviour starts over from there.
     */
     pub fn release(&mut self, qh: &QueueHandle<Self>) {
         self.drag = None;
@@ -169,7 +167,7 @@ impl App {
             self.put_down(qh);
         }
         self.behaviour.reset(self.animator.stance());
-        // The drag placed her by her new stance's contact already.
+        // The drag placed the model by its new stance's contact already.
         self.animator.snap_contact();
     }
 
@@ -189,7 +187,7 @@ impl App {
             origin
         };
         self.move_to(qh, (origin.0 + waist.0, origin.1 + waist.1), placed);
-        // Attached only now, so the move still keeps her inside her output.
+        // Attached only now, so the move still keeps the model inside its output.
         if lands_on_edge {
             self.attached = Some((0.0, 0.0));
         }

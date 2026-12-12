@@ -7,8 +7,7 @@ use crate::{
     avatar::skeleton::{Pose, Skeleton, World, skin_vertices},
 };
 
-/// Capsules from a humanoid bone to its child bone.
-const SEGMENTS: [(&str, &str); 10] = [
+const SEGMENTS: [(&str, &str); 10] = [ // bone to child capsules
     ("spine", "chest"),
     ("chest", "neck"),
     ("leftUpperArm", "leftLowerArm"),
@@ -20,10 +19,8 @@ const SEGMENTS: [(&str, &str); 10] = [
     ("rightUpperLeg", "rightLowerLeg"),
     ("rightLowerLeg", "rightFoot"),
 ];
-/// A collider's radius is this percentile of its vertices' distances from its centre line.
-const PERCENTILE: f32 = 0.6;
-/// Colliders shrunk below this are dropped.
-const MIN_RADIUS: f32 = 0.01;
+const PERCENTILE: f32 = 0.6; // of vertex distances, for radius
+const MIN_RADIUS: f32 = 0.01; // smaller are dropped
 
 /// A sphere (`a == b`) or capsule on a bone. `a` and `b` are offsets from the bone's joint in its world rotation.
 #[derive(Debug, Clone, Copy)]
@@ -84,7 +81,7 @@ pub fn anchor_bone(sk: &Skeleton, root: usize) -> Option<usize> {
 }
 
 /**
-Colliders built from her body, since VRM files often have none or exporter-specific ones: a sphere for the
+Colliders built from the model's body, since VRM files often have none or exporter-specific ones: a sphere for the
 head and capsules along the torso, arms and legs, sized from the vertices each bone moves in `base`, then
 shrunk so no spring joint starts inside one in the T-pose.
 */

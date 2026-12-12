@@ -57,8 +57,7 @@ pub fn stretches(areas: &[Rect], i: usize) -> Vec<(f64, f64)> {
         .enumerate()
         .filter(|&(j, _)| j != i)
         .filter_map(|(_, b)| {
-            // The span of `b` along the line just below the edge, if `b` covers that line.
-            let (s0, s1) = (b.x, b.x + b.w);
+            let (s0, s1) = (b.x, b.x + b.w); // `b`'s span
             (line >= b.y && line < b.y + b.h && s1 > lo && s0 < hi).then_some((s0.max(lo), s1.min(hi)))
         })
         .collect();
@@ -82,13 +81,13 @@ pub fn stretch(areas: &[Rect], i: usize, x: f64) -> Option<(f64, f64)> {
     stretches(areas, i).into_iter().find(|&(s, e)| x >= s && x < e)
 }
 
-/// Whether she attaches to the outer bottom edge of `areas[i]` while held: her `seat` is within `reach`, in global pixels.
+/// Whether the held model attaches to `areas[i]`'s outer bottom edge: its `seat` is within `reach`, in global pixels.
 pub fn snap(areas: &[Rect], i: usize, seat: (f64, f64), reach: f64) -> bool {
     let a = areas[i];
     seat.1 >= a.y + a.h - reach && outer(areas, i, seat.0)
 }
 
-/// Whether her `feet`, in global pixels, land on an outer bottom edge of `areas[i]` within `reach`.
+/// Whether the model's `feet`, in global pixels, land on an outer bottom edge of `areas[i]` within `reach`.
 pub fn lands(areas: &[Rect], i: usize, feet: (f64, f64), reach: f64) -> bool {
     let a = areas[i];
     (feet.1 - (a.y + a.h)).abs() <= reach && outer(areas, i, feet.0)
@@ -103,7 +102,7 @@ pub fn on_edge(area: Rect, contact: (f64, f64), origin: (f64, f64)) -> (f64, f64
 Coarse outline of a shape: horizontal bands, each with the left and right extent of the points in it.
 Coordinates are normalised to `0..1`, `y` downwards.
 */
-// ponytail: vertex extents per band; misses gaps narrower than a band (between legs). Rasterise triangles if it matters.
+// Vertex extents per band, so gaps narrower than a band (between the legs) are missed.
 pub struct Silhouette {
     bands: Vec<Option<(f64, f64)>>,
 }
@@ -196,8 +195,7 @@ mod tests {
         assert_eq!(area_at(&[], 0.0, 0.0), None);
     }
 
-    /// The user's layout: DP-3, DP-1 (short, to its right), HDMI-A-1 below DP-3.
-    const LAYOUT: [Rect; 3] = [
+    const LAYOUT: [Rect; 3] = [ // DP-3, DP-1 right, HDMI-A-1 below
         Rect { x: -1600.0, y: -1440.0, w: 5120.0, h: 1440.0 },
         Rect { x: 3520.0, y: -1440.0, w: 2560.0, h: 682.0 },
         HDMI,

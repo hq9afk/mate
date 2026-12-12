@@ -1,4 +1,4 @@
-//! Mate Engine's clips, baked onto her rig by `tools/bake_clips`: the idle actions, the dragging loop and the sit.
+//! Mate Engine's clips, baked onto the model's rig by `tools/bake_clips`: idle actions, the dragging loop, the sit.
 
 use std::path::Path;
 
@@ -7,27 +7,19 @@ use serde_json::Value;
 
 use crate::avatar::skeleton::{Pose, Skeleton, World};
 
-/// The dragging loop's name; every other clip but `BASE_IDLE` and `SIT` is an idle action.
-const DRAGGING: &str = "DRAGGING";
-/// The sitting clip's name.
-const SIT: &str = "SIT";
-/// Mate Engine's base idle (`PET_IDLE`), a breathing loop the procedural idle already covers.
-const BASE_IDLE: &str = "IDLE_01";
-/// Largest gap allowed between the baked T-pose and her own, in metres.
-const FIT: f32 = 1e-3;
+const DRAGGING: &str = "DRAGGING"; // drag loop
+const SIT: &str = "SIT"; // sit clip
+const BASE_IDLE: &str = "IDLE_01"; // ME's `PET_IDLE`; procedural idle covers it
+const FIT: f32 = 1e-3; // m, max T-pose mismatch
 
 pub struct Clip {
     pub name: String,
     fps: f32,
     pub length: f32,
-    /// Her node for each baked bone.
-    nodes: Vec<usize>,
-    /// Per frame and bone, the bone's `Pose::rotate` turn in view space.
-    turns: Vec<Vec<Quat>>,
-    /// Per frame, how far her hips moved from rest, in view space.
-    hips: Vec<Vec3>,
-    /// Per frame, the height of what meets the edge (soles, or seat for a sit), in view space.
-    lows: Vec<f32>,
+    nodes: Vec<usize>, // per baked bone
+    turns: Vec<Vec<Quat>>, // per frame, bone; view space
+    hips: Vec<Vec3>, // per frame, from rest
+    lows: Vec<f32>, // per frame, contact height
 }
 
 /// A signed axis permutation from Unity's space to view space.
@@ -56,8 +48,7 @@ fn fit_axes(unity: &[Vec3], ours: &[Vec3]) -> (Axes, f32) {
     for p in perms {
         for signs in 0..8 {
             let sign = |k: usize| if signs >> k & 1 == 1 { -1.0 } else { 1.0 };
-            // Row k of `m` picks Unity's axis p[k] with its sign.
-            let rows: [Vec3; 3] = std::array::from_fn(|k| Vec3::AXES[p[k]] * sign(k));
+            let rows: [Vec3; 3] = std::array::from_fn(|k| Vec3::AXES[p[k]] * sign(k)); // signed Unity axes
             let m = Mat3::from_cols(rows[0], rows[1], rows[2]).transpose();
             let offset = ours.iter().zip(unity).map(|(o, u)| *o - m * *u).sum::<Vec3>() / ours.len().max(1) as f32;
             let err = ours.iter().zip(unity).map(|(o, u)| (m * *u + offset).distance(*o)).fold(0.0, f32::max);
@@ -109,7 +100,7 @@ impl Clip {
             nodes.iter().zip(&tpose).filter_map(|(n, &u)| n.map(|n| (u, sk.position(&rest, n)))).unzip();
         let (axes, err) = fit_axes(&unity, &ours);
         if err > FIT {
-            return Err(format!("its T-pose is {:.1} mm off hers: baked on another rig?", err * 1e3));
+            return Err(format!("its T-pose is {:.1} mm off the model's: baked on another rig?", err * 1e3));
         }
         let keep: Vec<usize> = (0..nodes.len()).filter(|&i| nodes[i].is_some()).collect();
         let turns = list(field("rotations")?, |frame| {
@@ -143,7 +134,7 @@ impl Clip {
         (a, (a + 1) % n, f - a as f32)
     }
 
-    /// Her pose `t` seconds in, looping.
+    /// The model's pose `t` seconds in, looping.
     pub fn sample(&self, t: f32) -> Pose {
         let (a, b, k) = self.at(t);
         let mut p = Pose::default();
@@ -170,7 +161,7 @@ fn lowest(world: &World, bones: &[usize]) -> f32 {
     bones.iter().map(|&n| world.position(n).y).fold(f32::MAX, f32::min)
 }
 
-/// Every baked clip she has.
+/// Every baked clip the model has.
 pub struct Clips {
     pub dragging: Option<Clip>,
     pub idles: Vec<Clip>,
@@ -203,7 +194,7 @@ impl Clips {
         clips
     }
 
-    /// Measures the soles of every clip but the sit against her rest pose, whose soles are at `rest_soles`.
+    /// Measures the soles of every clip but the sit against the model's rest pose, whose soles are at `rest_soles`.
     pub fn measure_soles(&mut self, sk: &Skeleton, rest_soles: f32) {
         let feet: Vec<usize> = ["leftFoot", "rightFoot", "leftToes", "rightToes"].iter().filter_map(|n| sk.bone(n)).collect();
         let drop = lowest(&sk.world(&Pose::default()), &feet) - rest_soles;

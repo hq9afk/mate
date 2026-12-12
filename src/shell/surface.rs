@@ -90,8 +90,8 @@ impl App {
     }
 
     /**
-    The part of her that must stay on her output, in surface-local pixels: her outline, cut at the seat while
-    she is held so she can be lowered onto a bottom edge.
+    The part of the model that must stay on its output, in surface-local pixels: its outline, cut at the seat
+    while held so it can be lowered onto a bottom edge.
     */
     fn kept_inside(&self) -> Rect {
         let stance = self.animator.stance();
@@ -103,8 +103,8 @@ impl App {
     }
 
     /**
-    Moves her so her top-left is at global `origin`, onto the output under `cursor`. Unless she is on an edge,
-    her outline is kept inside that output; the surface itself may stick out past it.
+    Moves the model so its top-left is at global `origin`, onto the output under `cursor`. Unless it is on an edge,
+    its outline is kept inside that output; the surface itself may stick out past it.
     */
     pub fn move_to(&mut self, qh: &QueueHandle<Self>, cursor: (f64, f64), origin: (f64, f64)) {
         let outputs = output_areas(&self.output_state);
@@ -133,7 +133,7 @@ impl App {
     }
 
     /**
-    Recreates her on another output. During a drag the old surface stays mapped, invisible and click-through,
+    Recreates the model on another output. During a drag the old surface stays mapped, invisible and click-through,
     because the pointer grab belongs to it until the button is released.
     */
     fn switch_output(&mut self, qh: &QueueHandle<Self>, output: wl_output::WlOutput, area: Rect, origin: (f64, f64)) {
@@ -157,7 +157,7 @@ impl App {
     }
 
     /**
-    Sizes her surface for `frame`. A new size takes a configure round trip, which then applies it; returns
+    Sizes the surface for `frame`. A new size takes a configure round trip, which then applies it; returns
     whether it applied at once.
     */
     pub fn resize_frame(&mut self, frame: (Vec3, Vec3)) -> bool {
@@ -174,7 +174,7 @@ impl App {
     }
 
     /**
-    Draws `frame` from now on, moving the surface so her waist stays on the same global pixel, across a zoom
+    Draws `frame` from now on, moving the surface so the model's waist stays on the same global pixel, across a zoom
     too. The margin is committed with the next frame drawn.
     */
     fn apply_frame(&mut self, frame: (Vec3, Vec3)) {
@@ -195,7 +195,7 @@ impl App {
         }
     }
 
-    /// Input lands only on the outline of her current stance.
+    /// Input lands only on the outline of the model's current stance.
     pub fn update_input_region(&self, pet: &PetSurface) {
         let Ok(region) = Region::new(&self.compositor) else { return };
         let stance = self.animator.stance();
@@ -272,7 +272,7 @@ impl OutputHandler for App {
 impl LayerShellHandler for App {
     fn closed(&mut self, _: &Connection, _: &QueueHandle<Self>, layer: &LayerSurface) {
         match self.which(layer.wl_surface()) {
-            // The compositor took her surface away, e.g. its output was unplugged.
+            // The compositor took the surface away, e.g. its output was unplugged.
             Some(true) => self.exit = true,
             Some(false) => self.grab = None,
             None => {}
