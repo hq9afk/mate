@@ -49,6 +49,31 @@ pub fn closest(a: Vec3, b: Vec3, p: Vec3) -> Vec3 {
     if len == 0.0 { a } else { a + ab * ((p - a).dot(ab) / len).clamp(0.0, 1.0) }
 }
 
+/// The closest points of segments `p1..q1` and `p2..q2`, one on each (Ericson, Real-Time Collision Detection 5.1.9).
+pub fn closest_between(p1: Vec3, q1: Vec3, p2: Vec3, q2: Vec3) -> (Vec3, Vec3) {
+    let (d1, d2, r) = (q1 - p1, q2 - p2, p1 - p2);
+    let (a, e, f) = (d1.length_squared(), d2.length_squared(), d2.dot(r));
+    const EPS: f32 = 1e-12;
+    let (s, t) = if a <= EPS {
+        (0.0, if e <= EPS { 0.0 } else { (f / e).clamp(0.0, 1.0) })
+    } else if e <= EPS {
+        ((-d1.dot(r) / a).clamp(0.0, 1.0), 0.0)
+    } else {
+        let (b, c) = (d1.dot(d2), d1.dot(r));
+        let denom = a * e - b * b;
+        let s = if denom > EPS { ((b * f - c * e) / denom).clamp(0.0, 1.0) } else { 0.0 };
+        let t = (b * s + f) / e;
+        if t < 0.0 {
+            ((-c / a).clamp(0.0, 1.0), 0.0)
+        } else if t > 1.0 {
+            (((b - c) / a).clamp(0.0, 1.0), 1.0)
+        } else {
+            (s, t)
+        }
+    };
+    (p1 + d1 * s, p2 + d2 * t)
+}
+
 /// The humanoid bone a spring chain starting at `root` hangs from; the chain ignores colliders on it.
 pub fn anchor_bone(sk: &Skeleton, root: usize) -> Option<usize> {
     let mut n = sk.parent(root)?;
@@ -129,6 +154,17 @@ pub fn build(model: &Model, sk: &Skeleton, base: &Pose) -> Vec<Collider> {
 mod tests {
     use super::*;
     use crate::{motion::animation::base_pose, avatar::model::keqing};
+
+    #[test]
+    fn segments_closest() {
+        let close = |a: (Vec3, Vec3), b: (Vec3, Vec3)| a.0.distance(b.0) < 1e-6 && a.1.distance(b.1) < 1e-6;
+        // Crossing, parallel, past an end, and a point.
+        let (x, y, z) = (Vec3::X, Vec3::Y, Vec3::Z);
+        assert!(close(closest_between(-x, x, z - y, z + y), (Vec3::ZERO, z)));
+        assert!(close(closest_between(Vec3::ZERO, x, y, y + x), (Vec3::ZERO, y)));
+        assert!(close(closest_between(Vec3::ZERO, x, 2.0 * x + y, 3.0 * x + y), (x, 2.0 * x + y)));
+        assert!(close(closest_between(-x, x, y, y), (Vec3::ZERO, y)));
+    }
 
     #[test]
     fn keqing_colliders() {

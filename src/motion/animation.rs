@@ -141,9 +141,10 @@ pub fn extreme_poses(
                         if lean != Vec2::ZERO {
                             apply_lean(sk, &mut swayed, waist, lean, limbs);
                         }
+                        let world = sk.world(&swayed);
                         for &toward in [Vec3::ZERO].iter().chain(leans) {
                             let mut p = swayed.clone();
-                            for (node, q) in physics.leaning(toward) {
+                            for (node, q) in physics.leaning(toward, &world) {
                                 p.set_world(node, q);
                             }
                             poses.push(p);
@@ -198,9 +199,10 @@ fn clip_extremes(sk: &Skeleton, clip: &Pose, physics: &Physics, stance: Stance) 
     for (x, y) in [(0.0, 0.0), (1.0, 1.0), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0)] {
         let head = Vec2::new(x * HEAD_YAW_LIMIT, y * HEAD_PITCH_LIMIT);
         let pose = compose(sk, clip, 0.0, 0.0, head, Vec2::new(x, y) * EYE_LIMIT, planted);
+        let world = sk.world(&pose);
         for &toward in [Vec3::ZERO].iter().chain(&LEANS) {
             let mut p = pose.clone();
-            for (node, q) in physics.leaning(toward) {
+            for (node, q) in physics.leaning(toward, &world) {
                 p.set_world(node, q);
             }
             poses.push(p);
