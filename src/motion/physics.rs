@@ -590,7 +590,7 @@ mod tests {
         println!("skirt vertices {}, leg radii {:?}", probe.skirt.len(), probe.legs.iter().map(|l| l.2).collect::<Vec<_>>());
         let clips = crate::motion::clip::baked(&sk);
         let mut report = Vec::new();
-        for clip in clips.idles.iter().chain(&clips.dragging) {
+        for clip in clips.idles.iter().chain(&clips.dragging).chain(&clips.sits) {
             let mut ph = ph0.clone();
             let mut worst = 0.0f32;
             for f in 0..(clip.length * 120.0) as usize {
@@ -624,7 +624,7 @@ mod tests {
         for (n, w) in &report {
             println!("{n:24} {:.1} cm", w * 100.0);
         }
-        // Worst 2.6 cm (`PET_IDLE_9`, sitting) with the roots at `Skirt_2`, 7.9 cm before step 11.
+        // Worst 2.6 cm (`PET_IDLE_9`) with the roots at `Skirt_2`, 7.9 cm before step 11.
         assert!(report.iter().all(|r| r.1 < 0.03), "{report:?}");
     }
 

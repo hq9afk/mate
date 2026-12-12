@@ -63,8 +63,9 @@ fn main() {
     let started = Instant::now();
     let clips = Clips::load(&path.parent().unwrap_or(Path::new(".")).join("clips"), &skeleton);
     log::info!(
-        "loaded {} idle actions{} in {:.2?}",
+        "loaded {} idle actions, {} sits{} in {:.2?}",
         clips.idles.len(),
+        clips.sits.len(),
         if clips.dragging.is_some() { " and the dragging loop" } else { "" },
         started.elapsed()
     );

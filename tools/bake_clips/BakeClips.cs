@@ -1,5 +1,5 @@
 /*
-Bakes Mate Engine's idle and dragging clips onto a VRM 0.x model, and dumps Unity's humanoid muscle tables.
+Bakes Mate Engine's idle, dragging and sitting clips onto a VRM 0.x model, and dumps Unity's humanoid muscle tables.
 Run in batch mode (see README.md):
   <editor> -batchmode -nographics -quit -projectPath <mateengine> -executeMethod BakeClips.Run \
     -logFile - -vrm <repo>/asset/keqing.vrm -out <repo>
@@ -34,6 +34,9 @@ public static class BakeClips
 {
     const string Controller = "Assets/MATE ENGINE - Animations/AvatarAnimatorControllerV2 1.controller";
     const string DraggingClip = "PET_DRAGGING";
+    // The sitting clips of the `WindowSit` state; its `PET_SIT_05` lies down, so it is left out.
+    const string SitState = "WindowSit";
+    static readonly string[] SitClips = { "PET_SIT_01", "PET_SIT_02" };
     const int Fps = 30;
     const int ExpectedIdles = 19;
     static readonly float[] ProbeValues = { -1f, 0.5f, 1f };
@@ -107,7 +110,7 @@ public static class BakeClips
         }
     }
 
-    /// The female idle blend tree's clips in index order without repeats, then the dragging clip.
+    /// The female idle blend tree's clips in index order without repeats, then the dragging clip, then the sitting clips.
     static List<AnimationClip> FindClips()
     {
         var controller = AssetDatabase.LoadAssetAtPath<AnimatorController>(Controller)
@@ -123,7 +126,22 @@ public static class BakeClips
         var dragging = trees.SelectMany(t => t.children).Select(c => c.motion).OfType<AnimationClip>()
             .FirstOrDefault(c => c.name == DraggingClip) ?? throw new Exception($"no {DraggingClip} in {Controller}");
         idles.Add(dragging);
+
+        var states = new List<AnimatorState>();
+        foreach (var layer in controller.layers) CollectStates(layer.stateMachine, states);
+        var sit = states.FirstOrDefault(s => s.name == SitState) ?? throw new Exception($"no {SitState} state in {Controller}");
+        var sitTrees = new List<BlendTree>();
+        CollectTrees(sit.motion as BlendTree, sitTrees);
+        var sitMotions = sitTrees.SelectMany(t => t.children).Select(c => c.motion).Append(sit.motion).OfType<AnimationClip>().ToList();
+        foreach (var name in SitClips)
+            idles.Add(sitMotions.FirstOrDefault(c => c.name == name) ?? throw new Exception($"no {name} in {SitState}"));
         return idles;
+    }
+
+    static void CollectStates(AnimatorStateMachine machine, List<AnimatorState> states)
+    {
+        states.AddRange(machine.states.Select(s => s.state));
+        foreach (var m in machine.stateMachines) CollectStates(m.stateMachine, states);
     }
 
     static void CollectTrees(AnimatorStateMachine machine, List<BlendTree> trees)

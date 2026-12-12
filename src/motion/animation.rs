@@ -3,7 +3,7 @@ use std::{f32::consts::TAU, rc::Rc};
 use glam::{Quat, Vec2, Vec3};
 
 use crate::{
-    avatar::expression::morph_weights,
+    avatar::expression::{morph_weights, random},
     avatar::model::Model,
     motion::physics::Physics,
     desktop::geometry::Silhouette,
@@ -259,17 +259,21 @@ pub struct Stances {
 impl Stances {
     /**
     Frames every stance, with outlines of `bands` bands. `physics` must be based on the standing `base`. Held,
-    she takes the dragging clip's pose if there is one; standing, her frame covers the idle actions too, whose
-    soles this measures.
+    she takes the dragging clip's pose if there is one, and seated the first sit's; standing, her frame covers the
+    idle actions too, whose soles this measures, and seated the sits, whose seats this measures.
     */
     pub fn build(model: &Model, sk: &Skeleton, base: &Pose, physics: &Physics, mut clips: Clips, bands: usize) -> Stances {
         let mut poses: Vec<Pose> = Stance::ALL.iter().map(|&s| stance_pose(sk, base, s)).collect();
         if let Some(d) = &clips.dragging {
             poses[Stance::Lifted.index()] = d.sample(0.0);
         }
+        if let Some(c) = clips.sits.first() {
+            poses[Stance::Sit.index()] = c.sample(0.0);
+        }
         let waist = contact(model, sk, &poses[Stance::Lifted.index()], Stance::Lifted);
         let soles = contact(model, sk, base, Stance::Stand).y;
         clips.measure_soles(sk, soles);
+        clips.measure_seats(sk, |p| contact(model, sk, p, Stance::Sit).y);
         let gait = Gait::new(sk, base, soles);
         /*
         One stance after another: threads would be faster, but their allocator arenas keep about 30 MB of the
@@ -288,6 +292,7 @@ impl Stances {
                 let played: Vec<&Clip> = match s {
                     Stance::Stand => clips.idles.iter().collect(),
                     Stance::Lifted => clips.dragging.iter().collect(),
+                    Stance::Sit => clips.sits.iter().collect(),
                     _ => Vec::new(),
                 };
                 for clip in played {
@@ -373,6 +378,8 @@ pub struct Animator {
     /// Seconds of animation so far, and when she was last lifted, which the dragging loop plays from.
     clock: f32,
     lifted_since: f32,
+    /// The sit clip she plays seated (an index into `Clips::sits`), and since when.
+    sit: (usize, f32),
     action: Option<Action>,
     sway: Sway,
     head_position: Vec3,
@@ -418,6 +425,7 @@ impl Animator {
             clips: stances.clips.clone(),
             clock: 0.0,
             lifted_since: 0.0,
+            sit: (0, 0.0),
             action: None,
             sway: Sway::default(),
             head_position,
@@ -461,6 +469,11 @@ impl Animator {
         }
         if stance == Stance::Lifted {
             self.lifted_since = self.clock;
+        }
+        if stance == Stance::Sit && !self.clips.sits.is_empty() {
+            // ponytail: seeded from the clock, which is random enough for when she sits down.
+            let r = random(&mut (self.clock.to_bits() as u64 | 1));
+            self.sit = (((r * self.clips.sits.len() as f32) as usize).min(self.clips.sits.len() - 1), self.clock);
         }
         self.stance = stance;
         self.progress = 0.0;
@@ -512,12 +525,18 @@ impl Animator {
         Some((&self.clips.idles[a.clip], self.clock - a.start, smoothstep(a.weight)))
     }
 
-    /// `stance`'s base pose now: held, the dragging loop where it has got to.
+    /// `stance`'s base pose now: held, the dragging loop where it has got to; seated, her sit clip.
     fn stance_base(&self, stance: Stance) -> Pose {
-        match &self.clips.dragging {
-            Some(d) if stance == Stance::Lifted => d.sample(self.clock - self.lifted_since),
+        match (&self.clips.dragging, self.sitting()) {
+            (Some(d), _) if stance == Stance::Lifted => d.sample(self.clock - self.lifted_since),
+            (_, Some((c, t))) if stance == Stance::Sit => c.sample(t),
             _ => self.poses[stance.index()].clone(),
         }
+    }
+
+    /// Her sit clip and its time, if she has sit clips.
+    fn sitting(&self) -> Option<(&Clip, f32)> {
+        self.clips.sits.get(self.sit.0).map(|c| (c, self.clock - self.sit.1))
     }
 
     fn base(&self) -> Pose {
@@ -535,12 +554,16 @@ impl Animator {
 
     /**
     The view-space point that meets her edge now, eased from the last stance's during a transition. An idle
-    action moves her soles, so its own sole height is eased in with it.
+    action moves her soles, so its own sole height is eased in with it; seated, the sit clip's seat leads.
     */
     pub fn contact(&self) -> Vec3 {
-        let mut c = self.from_contact.lerp(self.contacts[self.stance.index()], self.eased());
+        let mut to = self.contacts[self.stance.index()];
+        if let Some((clip, t)) = self.sitting().filter(|_| self.stance == Stance::Sit) {
+            to.y = clip.low(t);
+        }
+        let mut c = self.from_contact.lerp(to, self.eased());
         if let Some((clip, t, w)) = self.playing() {
-            c.y += (clip.sole(t) - c.y) * w;
+            c.y += (clip.low(t) - c.y) * w;
         }
         c
     }
@@ -679,7 +702,10 @@ mod tests {
             a.update(1.0 / 60.0, Vec2::ZERO, 0.0);
         }
         assert_eq!(a.covered(), [Stance::Sit]);
-        let (got, want) = (sk.joint_matrices(&a.base()), sk.joint_matrices(&st.poses[Stance::Sit.index()]));
+        // Seated, the sit clip plays from when she sat.
+        let (clip, t) = a.sitting().unwrap();
+        assert!((t - 0.5).abs() < 1e-4, "{t}");
+        let (got, want) = (sk.joint_matrices(&a.base()), sk.joint_matrices(&clip.sample(t)));
         assert!(got.iter().zip(&want).all(|(g, w)| g.abs_diff_eq(*w, 1e-5)));
     }
 
