@@ -174,11 +174,14 @@ impl App {
     }
 
     /**
-    Draws `frame` from now on, moving the surface so her waist stays on the same global pixel. The margin is
-    committed with the next frame drawn.
+    Draws `frame` from now on, moving the surface so her waist stays on the same global pixel, across a zoom
+    too. The margin is committed with the next frame drawn.
     */
     fn apply_frame(&mut self, frame: (Vec3, Vec3)) {
-        let (a, b) = (self.px(self.stances.waist), self.px_in(frame, self.stances.waist));
+        let (w, old) = (self.stances.waist, self.frame);
+        let a = ((w.x - old.0.x) as f64 * self.shown_ppm, (old.1.y - w.y) as f64 * self.shown_ppm);
+        let b = self.px_in(frame, w);
+        self.shown_ppm = self.ppm;
         self.frame = frame;
         self.size = self.size_of(frame);
         self.renderer.set_frame(frame.0, frame.1);

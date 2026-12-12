@@ -15,6 +15,8 @@ pub struct Saved {
     /// Whether she is on an edge, the one her stance takes (the bottom for `Stand` and `Sit`).
     pub attached: bool,
     pub stance: Stance,
+    /// Her size, `App::zoom`.
+    pub zoom: f64,
 }
 
 impl Saved {
@@ -24,6 +26,7 @@ impl Saved {
             "waist": [self.waist.0, self.waist.1],
             "attached": self.attached,
             "stance": format!("{:?}", self.stance),
+            "zoom": self.zoom,
         });
         format!("{v:#}\n")
     }
@@ -40,6 +43,8 @@ impl Saved {
                 .into_iter()
                 .filter(|s| !matches!(s, Stance::Lifted | Stance::Walk(_)))
                 .find(|s| format!("{s:?}") == stance)?,
+            // Files from before zooming have none.
+            zoom: v["zoom"].as_f64().unwrap_or(1.0),
         })
     }
 
@@ -64,8 +69,10 @@ mod tests {
 
     #[test]
     fn round_trips_and_refuses_passing_stances() {
-        let s = Saved { output: "DP-3".into(), waist: (2600.0, 0.0), attached: true, stance: Stance::Sit };
+        let s = Saved { output: "DP-3".into(), waist: (2600.0, 0.0), attached: true, stance: Stance::Sit, zoom: 1.3 };
         assert_eq!(Saved::parse(&s.to_json()), Some(s.clone()));
+        let old = r#"{"output": "DP-3", "waist": [2600.0, 0.0], "attached": true, "stance": "Sit"}"#;
+        assert_eq!(Saved::parse(old), Some(Saved { zoom: 1.0, ..s.clone() }));
         let cling = Saved { stance: Stance::Cling(Side::Left), ..s.clone() };
         assert_eq!(Saved::parse(&cling.to_json()), Some(cling));
         let walking = Saved { stance: Stance::Walk(Side::Left), ..s };

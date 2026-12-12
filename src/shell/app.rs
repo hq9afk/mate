@@ -51,6 +51,13 @@ pub const UNSNAP: f64 = 50.0;
 /// How close her feet must be to a bottom edge on release to stand on it.
 pub const SNAP: f64 = 40.0;
 
+/// Zoom change per wheel notch, as Mate Engine's `scrollSensitivity`.
+pub const ZOOM_STEP: f64 = 0.1;
+/// Scroll distance of one wheel notch in `wl_pointer` axis units.
+pub const NOTCH: f64 = 15.0;
+pub const ZOOM_MIN: f64 = 0.5;
+pub const ZOOM_MAX: f64 = 2.0;
+
 /// The stance she takes on an edge.
 pub fn edge_stance(edge: Edge) -> Stance {
     match edge {
@@ -115,8 +122,13 @@ pub struct App {
     /// View-space box the renderer maps onto the surface, and the one a requested resize will bring.
     pub frame: (Vec3, Vec3),
     pub pending_frame: Option<(Vec3, Vec3)>,
-    /// Logical pixels per metre, the same in every frame.
+    /// Logical pixels per metre, the same in every frame: `base_ppm * zoom`.
     pub ppm: f64,
+    /// `ppm` at zoom 1.
+    pub base_ppm: f64,
+    pub zoom: f64,
+    /// The `ppm` the current frame was applied with; differs from `ppm` until a zoom's resize lands.
+    pub shown_ppm: f64,
     pub stances: Stances,
     /// Per stance, the click-through outline and the view-space box it is normalised to.
     pub outlines: Vec<(Silhouette, (Vec3, Vec3))>,
@@ -186,6 +198,13 @@ impl App {
         self.motion = (self.motion.0 + dx, self.motion.1 + dy);
     }
 
+    /// Sets her size, clamped to `ZOOM_MIN..=ZOOM_MAX`; the next `tick` resizes the surface.
+    pub fn set_zoom(&mut self, zoom: f64) {
+        self.zoom = zoom.clamp(ZOOM_MIN, ZOOM_MAX);
+        self.ppm = self.base_ppm * self.zoom;
+        self.behaviour.ppm = self.ppm;
+    }
+
     /// Starts easing into `stance` over `duration` seconds; her click-through outline changes at once.
     pub fn set_stance(&mut self, stance: Stance, duration: f32) {
         if stance == self.animator.stance() {
@@ -230,7 +249,7 @@ impl App {
             want = (want.0.min(self.stances.acting.0), want.1.max(self.stances.acting.1));
         }
         let want = self.fit(want);
-        if want != self.frame && !self.resize_frame(want) {
+        if (want != self.frame || self.shown_ppm != self.ppm) && !self.resize_frame(want) {
             return;
         }
 
@@ -304,7 +323,7 @@ impl App {
             Some(Edge::Right) => waist.0 = a.x + a.w,
             None => {}
         }
-        let saved = Saved { output, waist, attached: self.attached.is_some(), stance };
+        let saved = Saved { output, waist, attached: self.attached.is_some(), stance, zoom: self.zoom };
         if self.saved.as_ref() != Some(&saved) {
             saved.store();
             self.saved = Some(saved);

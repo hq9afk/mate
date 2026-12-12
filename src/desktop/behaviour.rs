@@ -66,8 +66,8 @@ pub struct Behaviour {
     /// How many idle actions there are, and the last one played.
     actions: usize,
     last: Option<usize>,
-    /// Logical pixels per metre.
-    ppm: f64,
+    /// Logical pixels per metre, kept equal to `App::ppm`.
+    pub ppm: f64,
 }
 
 /// The stance she rests in on `edge`, or in mid-air.

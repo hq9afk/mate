@@ -148,6 +148,9 @@ fn main() {
         frame: (stand_min, stand_max),
         pending_frame: None,
         ppm,
+        base_ppm: ppm,
+        zoom: 1.0,
+        shown_ppm: ppm,
         outlines,
         animator: Animator::new(&skeleton, &stances, Stance::Stand),
         stances,
@@ -180,13 +183,18 @@ fn main() {
         .or(outputs.first())
         .cloned()
         .unwrap_or_else(|| fail("no outputs with a known position and size"));
+    let saved = Saved::load();
+    if let Some(s) = &saved {
+        app.set_zoom(s.zoom);
+        app.shown_ppm = app.ppm;
+    }
     app.frame = app.fit(app.frame);
     app.size = app.size_of(app.frame);
     app.renderer.set_frame(app.frame.0, app.frame.1);
     let soles = app.px(app.stances.contacts[Stance::Stand.index()]);
     let areas: Vec<_> = outputs.iter().map(|(_, a)| *a).collect();
     let named = |s: &Saved| outputs.iter().position(|(o, _)| app.output_state.info(o).and_then(|i| i.name).as_deref() == Some(&s.output));
-    let (output, area, origin) = match Saved::load().and_then(|s| named(&s).map(|i| (i, s))) {
+    let (output, area, origin) = match saved.and_then(|s| named(&s).map(|i| (i, s))) {
         // Where she was: the frame keeps her waist in place as it resizes, and `follow_edge` puts her on her edge.
         Some((i, s)) => {
             app.animator = Animator::new(&app.skeleton, &app.stances, s.stance);

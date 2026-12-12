@@ -11,7 +11,7 @@ use std::time::Instant;
 
 use crate::{
     motion::animation::TRANSITION,
-    shell::app::{App, DRAG_LOCK, Drag, SIT_SNAP, SNAP, SNAP_HOLD, UNSNAP, UNSNAP_COOLDOWN, edge_stance},
+    shell::app::{App, DRAG_LOCK, Drag, NOTCH, SIT_SNAP, SNAP, SNAP_HOLD, UNSNAP, UNSNAP_COOLDOWN, ZOOM_STEP, edge_stance},
     desktop::geometry::{Edge, Rect, area_at, lands, on_edge, outer, snap},
     desktop::hyprland,
     motion::stance::Stance,
@@ -104,6 +104,10 @@ impl PointerHandler for App {
                     } else {
                         self.release(qh);
                     }
+                }
+                // Scrolling up grows her, as in Mate Engine; not while she is held.
+                PointerEventKind::Axis { vertical, .. } if current && self.drag.is_none() && vertical.absolute != 0.0 => {
+                    self.set_zoom(self.zoom - vertical.absolute / NOTCH * ZOOM_STEP);
                 }
                 _ => {}
             }
