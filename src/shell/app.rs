@@ -31,6 +31,7 @@ use crate::{
     render::{Renderer, Target},
     avatar::skeleton::Skeleton,
     motion::stance::{Side, Stance},
+    shell::saved::Saved,
     shell::surface::{output_areas, set_margin},
 };
 
@@ -135,6 +136,8 @@ pub struct App {
     pub motion: (f64, f64),
     /// Last pointer position over the surface, the look target when Hyprland can't say where the cursor is.
     pub pointer_local: Option<(f64, f64)>,
+    /// What was last saved, written again only when it changes.
+    pub saved: Option<Saved>,
 
     pub start: Instant,
     pub last_draw: Instant,
@@ -264,6 +267,38 @@ impl App {
         let pet = self.pet.as_mut().unwrap();
         self.renderer.draw(&pet.target);
         pet.drawn = true;
+        self.save();
+    }
+
+    /**
+    Saves her output, position and clip once she rests somewhere new: not held, walking, changing stance or
+    playing an idle action, all of which move her.
+    */
+    fn save(&mut self) {
+        let stance = self.animator.stance();
+        let resting = matches!(stance, Stance::Stand | Stance::Sit | Stance::Cling(_));
+        if !resting || self.drag.is_some() || self.behaviour.moving() || self.animator.eased() < 1.0 || self.animator.action_shown() {
+            return;
+        }
+        let Some(pet) = &self.pet else { return };
+        let Some(output) = self.output_state.info(&pet.output).and_then(|i| i.name) else { return };
+        let w = self.px(self.stances.waist);
+        // With the sub-pixel `carry`, so restarts don't drift by rounding.
+        let mut waist = (pet.origin.0 + self.carry.0 + w.0, pet.origin.1 + self.carry.1 + w.1);
+        // Across her edge only the edge counts: a sit clip moves her seat, and with it the surface, all the time.
+        let a = pet.area;
+        match self.attached.map(|(e, _)| e) {
+            Some(Edge::Bottom) => waist.1 = a.y + a.h,
+            Some(Edge::Left) => waist.0 = a.x,
+            Some(Edge::Right) => waist.0 = a.x + a.w,
+            None => {}
+        }
+        let clip = self.animator.sit_clip().map(String::from);
+        let saved = Saved { output, waist, attached: self.attached.is_some(), stance, clip };
+        if self.saved.as_ref() != Some(&saved) {
+            saved.store();
+            self.saved = Some(saved);
+        }
     }
 
     /**

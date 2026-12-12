@@ -27,10 +27,10 @@ use motion::{
     clip::Clips,
     colliders,
     physics::Physics,
-    stance::Stance,
+    stance::{Side, Stance},
 };
 use render::{Renderer, WaylandHandles};
-use shell::{app::App, surface};
+use shell::{app::App, saved::Saved, surface};
 
 /// Character height in logical pixels.
 const CHARACTER_HEIGHT: f64 = 500.0;
@@ -157,6 +157,7 @@ fn main() {
         unsnapped: None,
         motion: (0.0, 0.0),
         pointer_local: None,
+        saved: None,
         start: now,
         last_draw: now,
         last_update: now,
@@ -178,16 +179,38 @@ fn main() {
     app.frame = app.fit(app.frame);
     app.size = app.size_of(app.frame);
     app.renderer.set_frame(app.frame.0, app.frame.1);
-    // Standing on the middle of the longest outer stretch of the bottom edge, else of the whole edge.
     let soles = app.px(app.stances.contacts[Stance::Stand.index()]);
     let areas: Vec<_> = outputs.iter().map(|(_, a)| *a).collect();
-    let i = outputs.iter().position(|(o, _)| *o == output).unwrap();
-    let longest = stretches(&areas, i, Edge::Bottom).into_iter().max_by(|a, b| (a.1 - a.0).total_cmp(&(b.1 - b.0)));
-    let (start, end) = longest.unwrap_or((area.x, area.x + area.w));
-    let origin = on_edge(area, Edge::Bottom, soles, ((start + end) / 2.0 - soles.0, 0.0));
-    if longest.is_some() {
-        app.attached = Some((Edge::Bottom, (0.0, 0.0)));
-    }
+    let named = |s: &Saved| outputs.iter().position(|(o, _)| app.output_state.info(o).and_then(|i| i.name).as_deref() == Some(&s.output));
+    let (output, area, origin) = match Saved::load().and_then(|s| named(&s).map(|i| (i, s))) {
+        // Where she was: the frame keeps her waist in place as it resizes, and `follow_edge` puts her on her edge.
+        Some((i, s)) => {
+            app.animator = Animator::new(&app.skeleton, &app.stances, s.stance);
+            if let Some(clip) = &s.clip {
+                app.animator.choose_sit(clip);
+            }
+            app.behaviour.reset(s.stance);
+            let w = app.px(app.stances.waist);
+            let origin = (s.waist.0 - w.0, s.waist.1 - w.1);
+            let edge = match s.stance {
+                Stance::Cling(Side::Left) => Edge::Left,
+                Stance::Cling(Side::Right) => Edge::Right,
+                _ => Edge::Bottom,
+            };
+            app.attached = s.attached.then_some((edge, (0.0, 0.0)));
+            (outputs[i].0.clone(), areas[i], origin)
+        }
+        // Standing on the middle of the longest outer stretch of the bottom edge, else of the whole edge.
+        None => {
+            let i = outputs.iter().position(|(o, _)| *o == output).unwrap();
+            let longest = stretches(&areas, i, Edge::Bottom).into_iter().max_by(|a, b| (a.1 - a.0).total_cmp(&(b.1 - b.0)));
+            let (start, end) = longest.unwrap_or((area.x, area.x + area.w));
+            if longest.is_some() {
+                app.attached = Some((Edge::Bottom, (0.0, 0.0)));
+            }
+            (output, area, on_edge(area, Edge::Bottom, soles, ((start + end) / 2.0 - soles.0, 0.0)))
+        }
+    };
     log::info!("starting on {} at {:.0}, {:.0}", app.output_state.info(&output).and_then(|i| i.name).unwrap_or_default(), origin.0, origin.1);
     app.pet = Some(app.new_pet(&qh, output, area, origin));
 

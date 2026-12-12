@@ -74,17 +74,23 @@ impl Log for Logger {
     fn flush(&self) {}
 }
 
-fn log_path_in(state_home: &str, home: &str) -> PathBuf {
+fn state_path_in(state_home: &str, home: &str, name: &str) -> PathBuf {
     let base = if state_home.is_empty() { PathBuf::from(home).join(".local/state") } else { PathBuf::from(state_home) };
-    base.join("mate").join("mate.log")
+    base.join("mate").join(name)
 }
 
-fn open_file() -> Option<File> {
+/// `name` in mate's state directory, which this creates.
+pub fn state_path(name: &str) -> PathBuf {
     let var = |k| std::env::var(k).unwrap_or_default();
-    let path = log_path_in(&var("XDG_STATE_HOME"), &var("HOME"));
+    let path = state_path_in(&var("XDG_STATE_HOME"), &var("HOME"), name);
     if let Some(dir) = path.parent() {
         let _ = fs::create_dir_all(dir);
     }
+    path
+}
+
+fn open_file() -> Option<File> {
+    let path = state_path("mate.log");
     if fs::metadata(&path).is_ok_and(|m| m.len() > MAX_LOG_BYTES) {
         let mut rotated = path.clone().into_os_string();
         rotated.push(".1");
@@ -154,7 +160,7 @@ mod tests {
     #[test]
     fn line_and_path() {
         assert_eq!(format_line("2026-12-12 23:44:01", 7, "info", "hi"), "[2026-12-12 23:44:01.007] [info] hi\n");
-        assert_eq!(log_path_in("/state", "/home/k"), PathBuf::from("/state/mate/mate.log"));
-        assert_eq!(log_path_in("", "/home/k"), PathBuf::from("/home/k/.local/state/mate/mate.log"));
+        assert_eq!(state_path_in("/state", "/home/k", "mate.log"), PathBuf::from("/state/mate/mate.log"));
+        assert_eq!(state_path_in("", "/home/k", "mate.log"), PathBuf::from("/home/k/.local/state/mate/mate.log"));
     }
 }

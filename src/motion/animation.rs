@@ -535,6 +535,18 @@ impl Animator {
     }
 
     /// Her sit clip and its time, if she has sit clips.
+    /// The name of her sit clip, seated with sit clips.
+    pub fn sit_clip(&self) -> Option<&str> {
+        self.sitting().filter(|_| self.stance == Stance::Sit).map(|(c, _)| c.name.as_str())
+    }
+
+    /// Plays the sit clip called `name` from now, if there is one.
+    pub fn choose_sit(&mut self, name: &str) {
+        if let Some(i) = self.clips.sits.iter().position(|c| c.name == name) {
+            self.sit = (i, self.clock);
+        }
+    }
+
     fn sitting(&self) -> Option<(&Clip, f32)> {
         self.clips.sits.get(self.sit.0).map(|c| (c, self.clock - self.sit.1))
     }
