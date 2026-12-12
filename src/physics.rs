@@ -27,8 +27,16 @@ enum Parent {
     Joint(usize),
 }
 
+#[derive(Clone)]
 struct Joint {
     node: usize,
+    /// The humanoid bone that carries its base into other stances: the one its chain hangs from, for a joint
+    /// embedded in a limb (its tail inside a collider other than that bone's in the T-pose, as arm twist bones
+    /// are). Free cloth has none and keeps hanging the way it does standing.
+    anchor: Option<usize>,
+    /// World rotation in the standing base pose, and the anchor's there.
+    stand_base: Quat,
+    stand_anchor: Quat,
     parent: Option<Parent>,
     /// Chain roots are pulled towards their base-pose world direction, other joints towards their rest relative
     /// to their parent.
@@ -57,6 +65,7 @@ struct Joint {
 
 /// VRM spring bones (the UniVRM 0.x algorithm) in view space that moves with her surface, with chain roots
 /// anchored to the base pose, a cone limit and body colliders.
+#[derive(Clone)]
 pub struct Physics {
     joints: Vec<Joint>,
     colliders: Vec<Collider>,
@@ -66,6 +75,8 @@ pub struct Physics {
     pending: Vec3,
     /// Furthest a tail moved in the last step.
     moved: f32,
+    /// Most a joint may turn from its base direction, in radians.
+    cone: f32,
 }
 
 impl Physics {
@@ -92,11 +103,16 @@ impl Physics {
                         let (a, b) = t_ends[c];
                         Some(colliders[c].node) == anchor || t_tail.distance(closest(a, b, t_tail)) < colliders[c].radius + j.radius
                     })
-                    .collect();
+                    .collect::<Vec<usize>>();
+                let embedded = ignore.iter().any(|&c| Some(colliders[c].node) != anchor);
+                let anchor = anchor.filter(|_| embedded);
                 let parent_rotation = parent_node.map_or(Quat::IDENTITY, |q| bw.rotations[q]);
                 let base_rotation = bw.rotations[j.node];
                 joints.push(Joint {
                     node: j.node,
+                    anchor,
+                    stand_base: base_rotation,
+                    stand_anchor: anchor.map_or(Quat::IDENTITY, |a| bw.rotations[a]),
                     parent,
                     anchored: i == 0 || parent.is_none(),
                     offset: parent_node.map_or(Vec3::ZERO, |q| parent_rotation.inverse() * (p - bw.position(q))),
@@ -116,7 +132,35 @@ impl Physics {
                 });
             }
         }
-        Physics { joints, colliders, time: 0.0, pending: Vec3::ZERO, moved: 0.0 }
+        Physics { joints, colliders, time: 0.0, pending: Vec3::ZERO, moved: 0.0, cone: CONE.to_radians() }
+    }
+
+    /// Every joint's base-pose world rotation, which anchoring, the cone and `leaning` measure from.
+    pub fn bases(&self) -> Vec<Quat> {
+        self.joints.iter().map(|j| j.base).collect()
+    }
+
+    /// Replaces every joint's base-pose world rotation, keeping the tails where they are.
+    pub fn rebase(&mut self, bases: &[Quat]) {
+        for (j, &b) in self.joints.iter_mut().zip(bases) {
+            j.base = b;
+        }
+    }
+
+    /// The bases for a stance whose base pose has world `world`: the standing bases, carried along by their limb
+    /// for joints embedded in one, then settled for 2 s against the colliders with no cone, so the skirt comes to
+    /// rest over seated thighs and sleeves droop from raised arms.
+    pub fn stance_bases(&self, world: &World) -> Vec<Quat> {
+        let mut p = self.clone();
+        let carried: Vec<Quat> = p
+            .joints
+            .iter()
+            .map(|j| j.anchor.map_or(j.stand_base, |a| world.rotations[a] * j.stand_anchor.inverse() * j.stand_base))
+            .collect();
+        p.rebase(&carried);
+        p.cone = std::f32::consts::PI;
+        p.pre_roll(2.0, world);
+        p.joints.iter().map(|j| j.rotation).collect()
     }
 
     /// Her surface moved by `d` metres in view space.
@@ -175,7 +219,7 @@ impl Physics {
 
     fn substep(&mut self, world: &World, shift: Vec3) {
         let ends: Vec<(Vec3, Vec3)> = self.colliders.iter().map(|c| c.ends(world)).collect();
-        let cone = CONE.to_radians();
+        let cone = self.cone;
         self.moved = 0.0;
         for i in 0..self.joints.len() {
             let parent = self.joints[i].parent.map(|p| match p {
@@ -255,8 +299,9 @@ mod tests {
 
     #[test]
     fn idle_sway_is_not_moving() {
-        let (_, sk, base, mut ph) = setup();
-        let a = crate::animation::Animator::new(&sk, base);
+        let (m, sk, base, mut ph) = setup();
+        let stances = crate::animation::Stances::build(&m, &sk, &base, &ph, 64);
+        let a = crate::animation::Animator::new(&sk, &stances, crate::stance::Stance::Stand);
         // Ten seconds of breathing and sway at 60 frames per second: the hair sways, but idle frames suffice.
         for f in 0..600 {
             ph.step(STEP, &sk.world(&a.pose(&sk, f as f32 / 60.0)));
@@ -318,6 +363,33 @@ mod tests {
             ph.step(dt, &world);
         }
         assert!(!ph.moving(), "{}", ph.moved);
+    }
+
+    #[test]
+    fn sitting_skirt_rests_on_thighs() {
+        let (_, sk, base, mut ph) = setup();
+        let sit = crate::stance::stance_pose(&sk, &base, crate::stance::Stance::Sit);
+        let world = sk.world(&sit);
+        let bases = ph.stance_bases(&world);
+        ph.rebase(&bases);
+        for _ in 0..120 {
+            ph.step(STEP, &world);
+        }
+        assert_in_cones(&ph);
+        let thighs: Vec<usize> = ["leftUpperLeg", "rightUpperLeg"].iter().filter_map(|b| sk.bone(b)).collect();
+        for j in &ph.joints {
+            for (ci, c) in ph.colliders.iter().enumerate().filter(|(ci, c)| thighs.contains(&c.node) && !j.ignore.contains(ci)) {
+                let (a, b) = c.ends(&world);
+                let d = j.tail.distance(closest(a, b, j.tail));
+                assert!(d >= c.radius + j.radius - 2e-3, "joint {} tail {d} inside collider {ci}", j.node);
+            }
+        }
+        // Rebasing to the same bases changes nothing.
+        let before = tails(&ph);
+        ph.rebase(&bases);
+        ph.step(STEP, &world);
+        let drift = before.iter().zip(tails(&ph)).map(|(a, b)| a.distance(b)).fold(0.0, f32::max);
+        assert!(drift < 1e-3, "{drift}");
     }
 
     #[test]

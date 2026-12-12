@@ -4,7 +4,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use glam::Vec3;
+use glam::{Vec2, Vec3};
 use smithay_client_toolkit::{
     compositor::{CompositorState, FrameCallbackData},
     output::OutputState,
@@ -22,19 +22,56 @@ use wayland_client::{
 };
 
 use crate::{
-    animation::Animator,
+    animation::{Animator, Stances, TRANSITION},
     expression::Face,
-    geometry::{Rect, Silhouette},
+    geometry::{Edge, Rect, Silhouette},
     hyprland,
     physics::Physics,
     render::{Renderer, Target},
     skeleton::Skeleton,
+    stance::{Side, Stance},
 };
 
 /// How far in front of her head, in metres, the cursor is imagined. Smaller makes her turn more readily.
 const LOOK_DISTANCE: f32 = 0.6;
 /// Minimum time between idle frames: 30 frames per second.
 const IDLE_FRAME: Duration = Duration::from_millis(33);
+
+/// How long she must be held before she attaches to an edge, after Mate Engine.
+pub const SNAP_HOLD: Duration = Duration::from_secs(1);
+/// After leaving an edge, how long until she can attach again.
+pub const UNSNAP_COOLDOWN: Duration = Duration::from_millis(300);
+/// How close, in logical pixels, her seat or outline must come to an edge to attach while held.
+pub const SIT_SNAP: f64 = 24.0;
+/// How far the pointer must pull away from where she attached to lift her off.
+pub const UNSNAP: f64 = 48.0;
+/// How close her feet must be to a bottom edge on release to stand on it.
+pub const SNAP: f64 = 40.0;
+
+/// The stance she takes on an edge.
+pub fn edge_stance(edge: Edge) -> Stance {
+    match edge {
+        Edge::Bottom => Stance::Sit,
+        Edge::Top => Stance::Hang,
+        Edge::Left => Stance::Cling(Side::Left),
+        Edge::Right => Stance::Cling(Side::Right),
+    }
+}
+
+/// She is held: where the pointer holds her, relative to her waist, and since when.
+pub struct Drag {
+    /// Pointer minus waist, in logical pixels, when pressed; it eases to zero so the pointer ends up at her waist.
+    pub offset: (f64, f64),
+    pub since: Instant,
+}
+
+impl Drag {
+    pub fn offset(&self) -> (f64, f64) {
+        let t = (self.since.elapsed().as_secs_f64() / TRANSITION as f64).min(1.0);
+        let k = 1.0 - t * t * (3.0 - 2.0 * t);
+        (self.offset.0 * k, self.offset.1 * k)
+    }
+}
 
 /// A character-sized layer surface on one output.
 pub struct PetSurface {
@@ -69,19 +106,27 @@ pub struct App {
     pub grab: Option<PetSurface>,
     pub renderer: Renderer,
 
-    /// Character size in logical pixels.
+    /// Surface size in logical pixels, for `frame`.
     pub size: (f64, f64),
-    pub silhouette: Silhouette,
-    /// View-space box the renderer maps onto the surface.
-    pub frame_min: Vec3,
-    pub frame_max: Vec3,
+    /// View-space box the renderer maps onto the surface, and the one a requested resize will bring.
+    pub frame: (Vec3, Vec3),
+    pub pending_frame: Option<(Vec3, Vec3)>,
+    /// Logical pixels per metre, the same in every frame.
+    pub ppm: f64,
+    pub stances: Stances,
+    /// Per stance, the click-through outline and the view-space box it is normalised to.
+    pub outlines: Vec<(Silhouette, (Vec3, Vec3))>,
     pub skeleton: Skeleton,
     pub animator: Animator,
     pub physics: Physics,
     pub face: Face,
 
-    /// Pointer offset from the surface origin while dragging.
-    pub drag: Option<(f64, f64)>,
+    pub drag: Option<Drag>,
+    /// The edge she holds or sits on, and where the pointer was when she attached during a drag.
+    pub attached: Option<(Edge, (f64, f64))>,
+    pub unsnapped: Option<Instant>,
+    /// Surface motion in logical pixels since the last drawn frame, for the sway.
+    pub motion: (f64, f64),
     /// Last pointer position over the surface, the look target when Hyprland can't say where the cursor is.
     pub pointer_local: Option<(f64, f64)>,
 
@@ -94,16 +139,53 @@ pub struct App {
 impl App {
     /// Surface-local logical pixels to the view-space point she looks at.
     fn look_point(&self, (lx, ly): (f64, f64)) -> Vec3 {
-        let (min, max) = (self.frame_min, self.frame_max);
-        let x = min.x + (lx / self.size.0) as f32 * (max.x - min.x);
-        let y = max.y - (ly / self.size.1) as f32 * (max.y - min.y);
+        let (min, max) = self.frame;
+        let x = min.x + (lx / self.ppm) as f32;
+        let y = max.y - (ly / self.ppm) as f32;
         Vec3::new(x, y, self.animator.head_position().z + LOOK_DISTANCE)
+    }
+
+    /// A view-space point in surface-local logical pixels of `frame`.
+    pub fn px_in(&self, frame: (Vec3, Vec3), p: Vec3) -> (f64, f64) {
+        ((p.x - frame.0.x) as f64 * self.ppm, (frame.1.y - p.y) as f64 * self.ppm)
+    }
+
+    /// A view-space point in surface-local logical pixels of the current frame.
+    pub fn px(&self, p: Vec3) -> (f64, f64) {
+        self.px_in(self.frame, p)
+    }
+
+    /// Surface size in logical pixels for `frame`.
+    pub fn size_of(&self, (min, max): (Vec3, Vec3)) -> (f64, f64) {
+        // Less a hair, so a frame already fitted to whole pixels keeps its size.
+        let px = |m: f32| (m as f64 * self.ppm - 1e-3).ceil();
+        (px(max.x - min.x), px(max.y - min.y))
+    }
+
+    /// `stance`'s outline box in surface-local logical pixels.
+    pub fn outline_rect(&self, stance: Stance) -> Rect {
+        let (min, max) = self.outlines[stance.index()].1;
+        let (x0, y0) = self.px(Vec3::new(min.x, max.y, 0.0));
+        let (x1, y1) = self.px(Vec3::new(max.x, min.y, 0.0));
+        Rect { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }
     }
 
     /// Tells the physics her surface moved by `(dx, dy)` logical pixels.
     pub fn surface_moved(&mut self, (dx, dy): (f64, f64)) {
-        let metres = (self.frame_max.y - self.frame_min.y) / self.size.1 as f32;
+        let metres = (1.0 / self.ppm) as f32;
         self.physics.shift(Vec3::new(dx as f32, -dy as f32, 0.0) * metres);
+        self.motion = (self.motion.0 + dx, self.motion.1 + dy);
+    }
+
+    /// Starts easing into `stance`; her click-through outline changes at once.
+    pub fn set_stance(&mut self, stance: Stance) {
+        if stance == self.animator.stance() {
+            return;
+        }
+        self.animator.set_stance(stance);
+        if let Some(pet) = &self.pet {
+            self.update_input_region(pet);
+        }
     }
 
     /// Called from the current surface's frame callback and after its first configure.
@@ -116,6 +198,15 @@ impl App {
         let local = hyprland::cursor_pos().map(|(x, y)| (x as f64 - origin.0, y as f64 - origin.1)).or(self.pointer_local);
         let target = local.map(|l| self.look_point(l));
         self.animator.look_at(target);
+
+        if self.pending_frame.is_some() {
+            // Waiting for the configure that brings the new size; it draws.
+            return;
+        }
+        let want = self.fit(self.stances.frame(self.animator.covered()));
+        if want != self.frame && !self.resize_frame(want) {
+            return;
+        }
 
         let now = Instant::now();
         let full_rate =
@@ -131,10 +222,13 @@ impl App {
         }
 
         let dt = (now - self.last_update).as_secs_f32().min(0.1);
-        self.animator.update(dt);
+        let velocity = Vec2::new(self.motion.0 as f32, self.motion.1 as f32) / dt.max(1e-3);
+        self.motion = (0.0, 0.0);
+        self.animator.update(dt, velocity);
         self.face.update(dt);
         self.last_update = now;
         self.last_draw = now;
+        self.physics.rebase(&self.animator.physics_bases());
         let mut pose = self.animator.pose(&self.skeleton, (now - self.start).as_secs_f32());
         self.physics.step(dt, &self.skeleton.world(&pose));
         self.physics.apply(&mut pose);

@@ -61,6 +61,7 @@ pub struct Renderer {
     opaque_pipeline: wgpu::RenderPipeline,
     blend_pipeline: wgpu::RenderPipeline,
     joints: wgpu::Buffer,
+    camera: wgpu::Buffer,
     camera_bind_group: wgpu::BindGroup,
     meshes: Vec<GpuMesh>,
     /// Drawn in order: opaque, mask, then blend.
@@ -170,13 +171,10 @@ impl Renderer {
         let opaque_pipeline = pipeline(false);
         let blend_pipeline = pipeline(true);
 
-        // Near and far are negated because the camera looks down -Z: the front (+Z) gets depth 0.
-        let view_proj: Mat4 =
-            glam::camera::rh::proj::directx::orthographic(min.x, max.x, min.y, max.y, -max.z - 0.1, -min.z + 0.1);
         let camera = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("camera"),
-            contents: &f32_bytes(&view_proj.to_cols_array()),
-            usage: wgpu::BufferUsages::UNIFORM,
+            contents: &f32_bytes(&view_proj(min, max).to_cols_array()),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
         let joints = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("joints"),
@@ -315,6 +313,7 @@ impl Renderer {
             opaque_pipeline,
             blend_pipeline,
             joints,
+            camera,
             camera_bind_group,
             meshes,
             primitives,
@@ -351,6 +350,11 @@ impl Renderer {
         target.config.height = height.max(1);
         target.surface.configure(&self.device, &target.config);
         (target.msaa_view, target.depth_view) = attachments(&self.device, &target.config);
+    }
+
+    /// Frames the view-space box `min..max` to fill every target from the next draw on.
+    pub fn set_frame(&self, min: Vec3, max: Vec3) {
+        self.queue.write_buffer(&self.camera, 0, &f32_bytes(&view_proj(min, max).to_cols_array()));
     }
 
     pub fn update_joints(&self, joints: &[Mat4]) {
@@ -459,6 +463,12 @@ fn layout_entry(binding: u32, visibility: wgpu::ShaderStages, ty: wgpu::BindingT
 
 fn f32_bytes(values: &[f32]) -> Vec<u8> {
     values.iter().flat_map(|f| f.to_ne_bytes()).collect()
+}
+
+/// Orthographic projection fitting `min..max`. Near and far are negated because the camera looks down -Z: the
+/// front (+Z) gets depth 0.
+fn view_proj(min: Vec3, max: Vec3) -> Mat4 {
+    glam::camera::rh::proj::directx::orthographic(min.x, max.x, min.y, max.y, -max.z - 0.1, -min.z + 0.1)
 }
 
 /// The shader's `Morphs` uniform: vertex count, active count, then target indices and weights in `vec4`s.

@@ -7,7 +7,15 @@ use wayland_client::{
     protocol::{wl_pointer, wl_seat},
 };
 
-use crate::{app::App, hyprland};
+use std::time::Instant;
+
+use crate::{
+    app::{App, Drag, SIT_SNAP, SNAP, SNAP_HOLD, UNSNAP, UNSNAP_COOLDOWN, edge_stance},
+    geometry::{Edge, Rect, area_at, lands, on_edge, outer, snap},
+    hyprland,
+    stance::Stance,
+    surface::output_areas,
+};
 
 /// `BTN_LEFT` from `linux/input-event-codes.h`.
 const BTN_LEFT: u32 = 0x110;
@@ -56,15 +64,13 @@ impl PointerHandler for App {
                 PointerEventKind::Enter { .. } | PointerEventKind::Motion { .. } if current => {
                     self.pointer_local = Some((lx, ly));
                     self.face.hover(true);
-                    if let Some((dx, dy)) = self.drag {
-                        let (gx, gy) = global();
-                        self.move_to(qh, (gx, gy), (gx - dx, gy - dy));
+                    if self.drag.is_some() {
+                        self.drag_to(qh, global());
                     }
                 }
                 PointerEventKind::Motion { .. } => {
-                    if let Some((dx, dy)) = self.drag {
-                        let (gx, gy) = global();
-                        self.move_to(qh, (gx, gy), (gx - dx, gy - dy));
+                    if self.drag.is_some() {
+                        self.drag_to(qh, global());
                     }
                 }
                 PointerEventKind::Leave { .. } if current => {
@@ -73,16 +79,95 @@ impl PointerHandler for App {
                 }
                 PointerEventKind::Press { button: BTN_LEFT, .. } if current => {
                     let (gx, gy) = global();
-                    self.drag = Some((gx - surface_origin.0, gy - surface_origin.1));
+                    let waist = self.px(self.stances.waist);
+                    let offset = (gx - surface_origin.0 - waist.0, gy - surface_origin.1 - waist.1);
+                    self.drag = Some(Drag { offset, since: Instant::now() });
+                    self.attached = None;
+                    self.set_stance(Stance::Lifted);
                     self.face.press();
                 }
                 PointerEventKind::Release { button: BTN_LEFT, .. } if self.drag.is_some() => {
-                    self.drag = None;
-                    self.grab = None;
-                    self.face.release();
+                    self.release(qh);
                 }
                 _ => {}
             }
         }
+    }
+}
+
+impl App {
+    /// She is held and the pointer is at global `cursor`: follow it, attaching to an edge she is brought close to
+    /// and leaving it when pulled away.
+    fn drag_to(&mut self, qh: &QueueHandle<Self>, cursor: (f64, f64)) {
+        let Some(drag) = &self.drag else { return };
+        let (off, held) = (drag.offset(), drag.since.elapsed());
+        let waist = self.px(self.stances.waist);
+        // Where the surface goes if she just hangs from the pointer.
+        let free = (cursor.0 - off.0 - waist.0, cursor.1 - off.1 - waist.1);
+        let outputs = output_areas(&self.output_state);
+        let areas: Vec<Rect> = outputs.iter().map(|(_, a)| *a).collect();
+        let Some(i) = area_at(&areas, cursor.0, cursor.1) else { return };
+
+        if let Some((edge, at)) = self.attached {
+            let along = match edge {
+                Edge::Bottom | Edge::Top => free.0 + waist.0,
+                Edge::Left | Edge::Right => free.1 + waist.1,
+            };
+            let pulled = match edge {
+                Edge::Bottom => cursor.1 < at.1 - UNSNAP,
+                Edge::Top => cursor.1 > at.1 + UNSNAP,
+                Edge::Left => cursor.0 > at.0 + UNSNAP,
+                Edge::Right => cursor.0 < at.0 - UNSNAP,
+            };
+            let on_output = self.pet.as_ref().is_some_and(|p| p.output == outputs[i].0);
+            if pulled || !on_output || !outer(&areas, i, edge, along) {
+                self.attached = None;
+                self.unsnapped = Some(Instant::now());
+                self.set_stance(Stance::Lifted);
+            }
+        } else if held >= SNAP_HOLD && self.unsnapped.is_none_or(|t| t.elapsed() >= UNSNAP_COOLDOWN) {
+            let seat = self.px(self.stances.lifted_seat);
+            let body = self.outline_rect(Stance::Lifted);
+            let body = Rect { x: free.0 + body.x, y: free.1 + body.y, ..body };
+            if let Some(edge) = snap(&areas, i, (free.0 + seat.0, free.1 + seat.1), body, SIT_SNAP) {
+                self.attached = Some((edge, cursor));
+                self.set_stance(edge_stance(edge));
+            }
+        }
+
+        let origin = match self.attached {
+            Some((edge, _)) => {
+                let contact = self.px(self.stances.contacts[edge_stance(edge).index()]);
+                on_edge(areas[i], edge, contact, free)
+            }
+            None => free,
+        };
+        self.move_to(qh, cursor, origin);
+    }
+
+    /// Let go: on an edge she stays; with her feet near a bottom edge she stands on it; anywhere else she stands
+    /// where she is.
+    fn release(&mut self, qh: &QueueHandle<Self>) {
+        self.drag = None;
+        self.grab = None;
+        self.face.release();
+        if self.attached.is_some() {
+            return;
+        }
+        let Some(pet) = &self.pet else { return };
+        let (origin, output) = (pet.origin, pet.output.clone());
+        let outputs = output_areas(&self.output_state);
+        let areas: Vec<Rect> = outputs.iter().map(|(_, a)| *a).collect();
+        let Some(i) = outputs.iter().position(|(o, _)| *o == output) else { return };
+        let feet = self.px(self.stances.lifted_feet);
+        let waist = self.px(self.stances.waist);
+        let lands_on_edge = lands(&areas, i, (origin.0 + feet.0, origin.1 + feet.1), SNAP);
+        self.set_stance(Stance::Stand);
+        let placed = if lands_on_edge {
+            on_edge(areas[i], Edge::Bottom, self.px(self.stances.contacts[Stance::Stand.index()]), origin)
+        } else {
+            origin
+        };
+        self.move_to(qh, (origin.0 + waist.0, origin.1 + waist.1), placed);
     }
 }

@@ -1,0 +1,360 @@
+//! Whole-body stances: their base poses, the point of each that meets an edge, and the sway while she is held.
+
+use std::collections::HashSet;
+
+use glam::{Quat, Vec2, Vec3};
+
+use crate::{
+    model::Model,
+    skeleton::{Pose, Skeleton, skin_vertices},
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Side {
+    Left,
+    Right,
+}
+
+impl Side {
+    /// View-space `X` sign of this side of the screen.
+    pub fn sign(self) -> f32 {
+        match self {
+            Side::Left => -1.0,
+            Side::Right => 1.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stance {
+    Stand,
+    /// Held by the waist while dragged.
+    Lifted,
+    /// On a bottom edge, legs over it.
+    Sit,
+    /// Holding a side edge.
+    Cling(Side),
+    /// Hanging from a top edge by both hands.
+    Hang,
+}
+
+impl Stance {
+    pub const ALL: [Stance; 6] =
+        [Stance::Stand, Stance::Lifted, Stance::Sit, Stance::Cling(Side::Left), Stance::Cling(Side::Right), Stance::Hang];
+
+    pub fn index(self) -> usize {
+        Stance::ALL.iter().position(|&s| s == self).unwrap()
+    }
+}
+
+/// Knee bend while the legs dangle, in degrees.
+const DANGLE_KNEE: f32 = 15.0;
+/// Thighs forward of vertical while the legs dangle, in degrees.
+const DANGLE_THIGH: f32 = 10.0;
+/// Feet pointed down while the legs dangle, in degrees.
+const DANGLE_FOOT: f32 = 40.0;
+/// Extra arm opening while lifted, in degrees.
+const LIFTED_ARMS: f32 = 10.0;
+
+/// Unit vector from degrees off straight down (`-Y`) towards `+Z`, spread `out` towards side `sx`.
+fn leg_dir(sx: f32, forward: f32, out: f32) -> Vec3 {
+    let (s, c) = forward.to_radians().sin_cos();
+    Vec3::new(sx * out, -c, s).normalize()
+}
+
+struct Aim<'a> {
+    sk: &'a Skeleton,
+    rest: Pose,
+}
+
+impl Aim<'_> {
+    /// Turns `bone` so it points at `child` along view-space `dir`, under a parent turned by `parent`; returns
+    /// the bone's own turn, which its children are under.
+    fn aim(&self, pose: &mut Pose, bone: usize, child: usize, parent: Quat, dir: Vec3) -> Quat {
+        let along = (self.sk.position(&self.rest, child) - self.sk.position(&self.rest, bone)).normalize();
+        let q = Quat::from_rotation_arc(along, (parent.inverse() * dir).normalize());
+        pose.rotate(bone, q);
+        parent * q
+    }
+
+    /// Turns `bone` by `w` in view space, under a parent turned by `parent`.
+    fn turn(&self, pose: &mut Pose, bone: usize, parent: Quat, w: Quat) {
+        pose.rotate(bone, parent.inverse() * w * parent);
+    }
+
+    /// `(upper, lower, end)` bones of a limb and its view-space `X` sign at rest.
+    fn limb(&self, side: &str, names: [&str; 3]) -> Option<([usize; 3], f32)> {
+        let b = |n: &str| self.sk.bone(&format!("{side}{n}"));
+        let bones = [b(names[0])?, b(names[1])?, b(names[2])?];
+        Some((bones, self.sk.position(&self.rest, bones[0]).x.signum()))
+    }
+}
+
+/// Legs hanging free: thighs a little forward, knees a little bent, feet pointing down.
+fn dangle_legs(a: &Aim, pose: &mut Pose) {
+    for side in ["left", "right"] {
+        let Some(([upper, lower, foot], sx)) = a.limb(side, ["UpperLeg", "LowerLeg", "Foot"]) else { continue };
+        let t = a.aim(pose, upper, lower, Quat::IDENTITY, leg_dir(sx, DANGLE_THIGH, 0.05));
+        let k = a.aim(pose, lower, foot, t, leg_dir(sx, DANGLE_THIGH - DANGLE_KNEE, 0.03));
+        a.turn(pose, foot, k, Quat::from_rotation_x(DANGLE_FOOT.to_radians()));
+    }
+}
+
+/// The base pose of `stance`, built on `base` (arms lowered, as `animation::base_pose`).
+pub fn stance_pose(sk: &Skeleton, base: &Pose, stance: Stance) -> Pose {
+    let a = Aim { sk, rest: Pose::default() };
+    let mut pose = base.clone();
+    match stance {
+        Stance::Stand => {}
+        Stance::Lifted => {
+            dangle_legs(&a, &mut pose);
+            for side in ["left", "right"] {
+                let Some(([upper, ..], sx)) = a.limb(side, ["UpperArm", "LowerArm", "Hand"]) else { continue };
+                pose.rotate(upper, Quat::from_rotation_z(sx * LIFTED_ARMS.to_radians()));
+            }
+        }
+        Stance::Sit => {
+            for side in ["left", "right"] {
+                let Some(([upper, lower, foot], sx)) = a.limb(side, ["UpperLeg", "LowerLeg", "Foot"]) else { continue };
+                let t = a.aim(&mut pose, upper, lower, Quat::IDENTITY, Vec3::new(sx * 0.1, -0.05, 1.0));
+                let k = a.aim(&mut pose, lower, foot, t, Vec3::new(sx * 0.04, -1.0, -0.08));
+                a.turn(&mut pose, foot, k, Quat::from_rotation_x(20f32.to_radians()));
+            }
+        }
+        Stance::Hang | Stance::Cling(_) => {
+            // Arms start from the T-pose rather than the lowered base.
+            pose = Pose::default();
+            dangle_legs(&a, &mut pose);
+            for side in ["left", "right"] {
+                let Some(([upper, lower, hand], sx)) = a.limb(side, ["UpperArm", "LowerArm", "Hand"]) else { continue };
+                let (up, fore) = match stance {
+                    // Overhead, hands together above the head.
+                    Stance::Hang => (Vec3::new(sx * 0.26, 1.0, 0.0), Vec3::new(-sx * 0.05, 1.0, 0.05)),
+                    // The arm on the edge's side reaches up and out to it; the other reaches across in front.
+                    Stance::Cling(edge) if edge.sign() == sx => (Vec3::new(sx, 0.85, 0.0), Vec3::new(sx, 1.2, 0.0)),
+                    Stance::Cling(edge) => {
+                        let e = edge.sign();
+                        (Vec3::new(e * 0.4, 0.2, 0.9), Vec3::new(e, 0.35, 0.3))
+                    }
+                    _ => unreachable!(),
+                };
+                let t = a.aim(&mut pose, upper, lower, Quat::IDENTITY, up);
+                a.aim(&mut pose, lower, hand, t, fore);
+            }
+        }
+    }
+    pose
+}
+
+/// Whether `node` is `ancestor` or below it.
+fn under(sk: &Skeleton, mut node: usize, ancestor: usize) -> bool {
+    loop {
+        if node == ancestor {
+            return true;
+        }
+        match sk.parent(node) {
+            Some(p) => node = p,
+            None => return false,
+        }
+    }
+}
+
+/// The view-space point of `pose` that meets the edge in `stance`: soles for `Stand`, seat for `Sit`, the top of
+/// the hands for `Hang`, the outer hand for `Cling`, and the waist the pointer holds for `Lifted`.
+pub fn contact(model: &Model, sk: &Skeleton, pose: &Pose, stance: Stance) -> Vec3 {
+    if stance == Stance::Lifted {
+        return sk.bone("spine").map_or(Vec3::ZERO, |s| sk.position(pose, s));
+    }
+    let points = skin_vertices(model, &sk.joint_matrices(pose), None);
+    // Each vertex's most weighted node.
+    let owners = model.meshes.iter().flat_map(|m| {
+        m.vertices.iter().map(|v| {
+            let k = (0..4).max_by(|&a, &b| v.weights[a].total_cmp(&v.weights[b])).unwrap();
+            model.joints[v.joints[k] as usize].node
+        })
+    });
+    let springs: HashSet<usize> = model.springs.iter().flat_map(|c| c.joints.iter().map(|j| j.node)).collect();
+    let bones = |names: &[&str]| -> Vec<usize> { names.iter().filter_map(|n| sk.bone(n)).collect() };
+    let hands = bones(&["leftHand", "rightHand"]);
+    let seat = bones(&["hips", "leftUpperLeg", "rightUpperLeg"]);
+    let on_hand = |n: usize| hands.iter().any(|&h| under(sk, n, h));
+    // Seat: hips and thighs with their helper bones, not the skirt or anything below the knees.
+    let on_seat = |n: usize| {
+        let mut m = n;
+        while !seat.contains(&m) {
+            if springs.contains(&m) || sk.humanoid.values().any(|&b| b == m) {
+                return false;
+            }
+            match sk.parent(m) {
+                Some(p) => m = p,
+                None => return false,
+            }
+        }
+        true
+    };
+    let pick = |keep: &dyn Fn(usize) -> bool, key: &dyn Fn(Vec3) -> f32| {
+        points.iter().zip(owners.clone()).filter(|&(_, n)| keep(n)).map(|(&p, _)| p).min_by(|a, b| key(*a).total_cmp(&key(*b)))
+    };
+    let found = match stance {
+        Stance::Stand => pick(&|_| true, &|p| p.y),
+        Stance::Sit => pick(&on_seat, &|p| p.y),
+        Stance::Hang => pick(&on_hand, &|p| -p.y),
+        Stance::Cling(side) => pick(&on_hand, &|p| -side.sign() * p.x),
+        Stance::Lifted => unreachable!(),
+    };
+    found.unwrap_or(Vec3::ZERO)
+}
+
+/// Sway while held, after Mate Engine's `AvatarSwayController`: velocity leans the body about the waist through
+/// an underdamped spring, and arms and legs lag the other way.
+#[derive(Debug, Clone, Default)]
+pub struct Sway {
+    /// Side lean (about `Z`) and forward lean (about `X`), in degrees, and their rates.
+    lean: Vec2,
+    rate: Vec2,
+    filtered: Vec2,
+    limbs: Vec2,
+    weight: f32,
+}
+
+/// Mate Engine's constants, per pixel of motion per frame at 60 Hz.
+const LEAN_PER_PX: Vec2 = Vec2::new(0.25, 0.15);
+pub const LEAN_LIMIT: Vec2 = Vec2::new(25.0, 12.0);
+const SPRING_HZ: f32 = 2.6;
+const DAMPING: f32 = 0.35;
+const FILTER_RATE: f32 = 12.0;
+const LIMB_RATE: f32 = 6.0;
+/// Share of the lag arms and legs take, and their limits in degrees.
+const LIMB_SHARE: f32 = 0.5;
+pub const ARM_LIMIT: Vec2 = Vec2::new(18.0, 8.0);
+pub const LEG_LIMIT: Vec2 = Vec2::new(12.0, 6.0);
+const FADE_IN: f32 = 8.0;
+const FADE_OUT: f32 = 16.0;
+/// Integration step; the spring is stiff enough to need more than one per slow frame.
+const SUBSTEP: f32 = 1.0 / 120.0;
+
+impl Sway {
+    /// Advances by `dt` seconds with the surface moving at `velocity` logical pixels per second (`y` down).
+    /// `active` while she is held.
+    pub fn update(&mut self, dt: f32, velocity: Vec2, active: bool) {
+        let n = (dt / SUBSTEP).ceil().max(1.0) as u32;
+        let h = dt / n as f32;
+        let per_frame = if active { velocity / 60.0 } else { Vec2::ZERO };
+        let w = SPRING_HZ * std::f32::consts::TAU;
+        for _ in 0..n {
+            self.filtered += (per_frame - self.filtered) * (1.0 - (-FILTER_RATE * h).exp());
+            // Moving right leans her top right and trails her legs left; moving down pitches her back.
+            let target = if active {
+                Vec2::new(-self.filtered.x * LEAN_PER_PX.x, self.filtered.y * LEAN_PER_PX.y).clamp(-LEAN_LIMIT, LEAN_LIMIT)
+            } else {
+                Vec2::ZERO
+            };
+            let accel = w * w * (target - self.lean) - 2.0 * DAMPING * w * self.rate;
+            self.rate += accel * h;
+            self.lean += self.rate * h;
+            self.limbs += (-self.lean - self.limbs) * (1.0 - (-LIMB_RATE * h).exp());
+            let (speed, goal) = if active { (FADE_IN, 1.0) } else { (FADE_OUT, 0.0) };
+            self.weight += (goal - self.weight).clamp(-speed * h, speed * h);
+        }
+    }
+
+    /// Whether the sway still shows or still moves.
+    pub fn moving(&self) -> bool {
+        self.weight > 1e-3 && (self.rate.abs().max_element() > 0.05 || self.lean.abs().max_element() > 0.05)
+            || self.weight > 1e-3 && self.weight < 1.0 - 1e-3
+    }
+
+    /// Adds the sway, scaled by `share`, to `pose`, turning her about view-space `waist`.
+    pub fn apply(&self, sk: &Skeleton, pose: &mut Pose, waist: Vec3, share: f32) {
+        let w = self.weight * share;
+        if w > 1e-4 {
+            apply_lean(sk, pose, waist, self.lean.clamp(-LEAN_LIMIT, LEAN_LIMIT) * w, self.limbs * w);
+        }
+    }
+}
+
+/// Turns the body about `waist` by `lean` degrees (side, forward), and arms and legs by their share of `limbs`.
+pub fn apply_lean(sk: &Skeleton, pose: &mut Pose, waist: Vec3, lean: Vec2, limbs: Vec2) {
+    let turn = |d: Vec2| Quat::from_rotation_z(d.x.to_radians()) * Quat::from_rotation_x(d.y.to_radians());
+    for (names, limit) in [(["leftUpperArm", "rightUpperArm"], ARM_LIMIT), (["leftUpperLeg", "rightUpperLeg"], LEG_LIMIT)] {
+        let q = turn((limbs * LIMB_SHARE).clamp(-limit, limit));
+        for n in names.iter().filter_map(|n| sk.bone(n)) {
+            pose.rotate(n, q);
+        }
+    }
+    pose.turn_about(waist, turn(lean));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{animation::base_pose, model::keqing};
+
+    fn setup() -> (Model, Skeleton, Pose) {
+        let m = keqing();
+        let sk = Skeleton::new(&m);
+        let base = base_pose(&sk);
+        (m, sk, base)
+    }
+
+    #[test]
+    fn stand_contact_is_lowest_vertex() {
+        let (m, sk, base) = setup();
+        let low = skin_vertices(&m, &sk.joint_matrices(&base), None).iter().map(|p| p.y).fold(f32::MAX, f32::min);
+        assert_eq!(contact(&m, &sk, &base, Stance::Stand).y, low);
+    }
+
+    #[test]
+    fn stance_shapes() {
+        let (m, sk, base) = setup();
+        let at = |pose: &Pose, b: &str| sk.position(pose, sk.bone(b).unwrap());
+        let sit = stance_pose(&sk, &base, Stance::Sit);
+        for s in ["left", "right"] {
+            let (hips, knee, foot) = (at(&sit, "hips"), at(&sit, &format!("{s}LowerLeg")), at(&sit, &format!("{s}Foot")));
+            assert!(knee.z > hips.z + 0.25, "{s} knee {knee} hips {hips}");
+            assert!(foot.y < hips.y - 0.25, "{s} foot {foot} hips {hips}");
+        }
+        let seat = contact(&m, &sk, &sit, Stance::Sit);
+        assert!(seat.y < at(&sit, "hips").y && seat.y > at(&sit, "leftFoot").y, "seat {seat}");
+
+        let hang = stance_pose(&sk, &base, Stance::Hang);
+        let head = at(&hang, "head");
+        for s in ["left", "right"] {
+            assert!(at(&hang, &format!("{s}Hand")).y > head.y + 0.1, "{s} hand");
+        }
+        assert!(contact(&m, &sk, &hang, Stance::Hang).y > head.y + 0.1);
+
+        let left = stance_pose(&sk, &base, Stance::Cling(Side::Left));
+        let right = stance_pose(&sk, &base, Stance::Cling(Side::Right));
+        let head = at(&left, "head");
+        for s in ["left", "right"] {
+            assert!(at(&left, &format!("{s}Hand")).x < head.x, "{s} hand");
+        }
+        let (cl, cr) = (contact(&m, &sk, &left, Stance::Cling(Side::Left)), contact(&m, &sk, &right, Stance::Cling(Side::Right)));
+        assert!(cl.x < head.x - 0.3 && cr.x > head.x + 0.3, "{cl} {cr}");
+        // The rig is close to symmetric, so the two clings mirror each other.
+        assert!((cl.x + cr.x - 2.0 * head.x).abs() < 0.02 && (cl.y - cr.y).abs() < 0.02, "{cl} {cr}");
+
+        let lifted = stance_pose(&sk, &base, Stance::Lifted);
+        assert_eq!(contact(&m, &sk, &lifted, Stance::Lifted), at(&lifted, "spine"));
+    }
+
+    #[test]
+    fn sway_leans_away_and_settles() {
+        let mut s = Sway::default();
+        // Fast drag to the right at 3000 px/s for 1 s.
+        let mut peak = Vec2::ZERO;
+        for _ in 0..120 {
+            s.update(1.0 / 120.0, Vec2::new(3000.0, 3000.0), true);
+            peak = peak.max(s.lean.abs());
+        }
+        assert!(s.lean.x < -10.0, "{}", s.lean);
+        assert!(peak.x <= LEAN_LIMIT.x * 1.6 && peak.y <= LEAN_LIMIT.y * 1.6, "{peak}");
+        assert!(s.limbs.x > 0.0);
+        for _ in 0..360 {
+            s.update(1.0 / 120.0, Vec2::ZERO, false);
+        }
+        assert!(!s.moving(), "{s:?}");
+    }
+}
+

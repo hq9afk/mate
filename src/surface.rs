@@ -1,5 +1,7 @@
 use std::{ffi::c_void, ptr::NonNull};
 
+use glam::Vec3;
+
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState, Region},
     output::{OutputHandler, OutputState},
@@ -17,6 +19,7 @@ use crate::{
     app::{App, PetSurface},
     geometry::{Rect, area_at},
     render::WaylandHandles,
+    stance::Stance,
 };
 
 /// Every output with its logical rectangle in global coordinates.
@@ -60,7 +63,9 @@ impl App {
     /// Makes a pet surface on `output` with its top-left at global `origin`; it draws after its first configure.
     pub fn new_pet(&self, qh: &QueueHandle<Self>, output: wl_output::WlOutput, area: Rect, origin: (f64, f64)) -> PetSurface {
         let scale = self.output_state.info(&output).map_or(1, |i| i.scale_factor.max(1));
-        let surface = create_layer(&self.compositor, &self.layer_shell, qh, &output, self.size, scale);
+        // A resize in flight is applied by this surface's first configure, so it starts at that size.
+        let size = self.pending_frame.map_or(self.size, |f| self.size_of(f));
+        let surface = create_layer(&self.compositor, &self.layer_shell, qh, &output, size, scale);
         let mut pet = PetSurface {
             // SAFETY: `surface` lives in the same `PetSurface`, which drops `target` first, and the display lives
             // for the whole program.
@@ -82,13 +87,32 @@ impl App {
         pet
     }
 
-    /// Moves her so her top-left is at global `origin`, onto the output under `cursor`.
+    /// The part of her that must stay on her output, in surface-local pixels: her outline, cut at the seat while
+    /// she is held so she can be lowered onto a bottom edge.
+    fn kept_inside(&self) -> Rect {
+        let stance = self.animator.stance();
+        let mut r = self.outline_rect(stance);
+        if stance == Stance::Lifted {
+            r.h = self.px(self.stances.lifted_seat).1 - r.y;
+        }
+        r
+    }
+
+    /// Moves her so her top-left is at global `origin`, onto the output under `cursor`. Unless she is on an edge,
+    /// her outline is kept inside that output; the surface itself may stick out past it.
     pub fn move_to(&mut self, qh: &QueueHandle<Self>, cursor: (f64, f64), origin: (f64, f64)) {
         let outputs = output_areas(&self.output_state);
         let areas: Vec<Rect> = outputs.iter().map(|(_, a)| *a).collect();
         let Some(i) = area_at(&areas, cursor.0, cursor.1) else { return };
         let (output, area) = outputs[i].clone();
-        let placed = Rect { x: origin.0, y: origin.1, w: self.size.0, h: self.size.1 }.clamp_within(area);
+        let placed = if self.attached.is_some() {
+            Rect { x: origin.0, y: origin.1, w: 0.0, h: 0.0 }
+        } else {
+            let r = self.kept_inside();
+            let inside = Rect { x: origin.0 + r.x, y: origin.1 + r.y, ..r };
+            let c = inside.clamp_within(area);
+            Rect { x: origin.0 + c.x - inside.x, y: origin.1 + c.y - inside.y, w: 0.0, h: 0.0 }
+        };
         let Some(pet) = &mut self.pet else { return };
         let old = pet.origin;
         if pet.output == output {
@@ -117,10 +141,50 @@ impl App {
         }
     }
 
-    /// Input lands only on her outline.
+    /// `frame` grown so its size is a whole number of logical pixels, keeping its top-left.
+    pub fn fit(&self, (min, max): (Vec3, Vec3)) -> (Vec3, Vec3) {
+        let (w, h) = self.size_of((min, max));
+        let m = self.ppm as f32;
+        (Vec3::new(min.x, max.y - h as f32 / m, min.z), Vec3::new(min.x + w as f32 / m, max.y, max.z))
+    }
+
+    /// Sizes her surface for `frame`. A new size takes a configure round trip, which then applies it; returns
+    /// whether it applied at once.
+    pub fn resize_frame(&mut self, frame: (Vec3, Vec3)) -> bool {
+        let size = self.size_of(frame);
+        let Some(pet) = &self.pet else { return false };
+        if size == self.size {
+            self.apply_frame(frame);
+            return true;
+        }
+        pet.surface.set_size(size.0 as u32, size.1 as u32);
+        pet.surface.commit();
+        self.pending_frame = Some(frame);
+        false
+    }
+
+    /// Draws `frame` from now on, moving the surface so her waist stays on the same global pixel. The margin is
+    /// committed with the next frame drawn.
+    fn apply_frame(&mut self, frame: (Vec3, Vec3)) {
+        let (a, b) = (self.px(self.stances.waist), self.px_in(frame, self.stances.waist));
+        self.frame = frame;
+        self.size = self.size_of(frame);
+        self.renderer.set_frame(frame.0, frame.1);
+        if let Some(pet) = self.pet.as_mut() {
+            let origin = (pet.origin.0 + a.0 - b.0, pet.origin.1 + a.1 - b.1);
+            set_margin(pet, origin);
+        }
+        self.resize(true);
+        if let Some(pet) = &self.pet {
+            self.update_input_region(pet);
+        }
+    }
+
+    /// Input lands only on the outline of her current stance.
     pub fn update_input_region(&self, pet: &PetSurface) {
         let Ok(region) = Region::new(&self.compositor) else { return };
-        for r in self.silhouette.rects(Rect { x: 0.0, y: 0.0, w: self.size.0, h: self.size.1 }) {
+        let stance = self.animator.stance();
+        for r in self.outlines[stance.index()].0.rects(self.outline_rect(stance)) {
             // Round outwards so neighbouring bands overlap instead of leaving 1 px gaps.
             let (x0, y0) = (r.x.floor() as i32, r.y.floor() as i32);
             let (x1, y1) = ((r.x + r.w).ceil() as i32, (r.y + r.h).ceil() as i32);
@@ -204,12 +268,17 @@ impl LayerShellHandler for App {
         if self.which(layer.wl_surface()) != Some(true) {
             return;
         }
-        self.resize(true);
+        let resized = self.pending_frame.take().map(|frame| self.apply_frame(frame)).is_some();
+        if !resized {
+            self.resize(true);
+        }
         let pet = self.pet.as_mut().unwrap();
         let first = !pet.configured;
         pet.configured = true;
         if first {
             self.update_input_region(self.pet.as_ref().unwrap());
+        }
+        if first || resized {
             self.tick(qh);
         }
     }

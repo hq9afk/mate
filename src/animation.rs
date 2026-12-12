@@ -6,7 +6,9 @@ use crate::{
     expression::morph_weights,
     model::Model,
     physics::Physics,
+    geometry::Silhouette,
     skeleton::{Pose, Skeleton, skin_vertex, skin_vertices},
+    stance::{ARM_LIMIT, LEAN_LIMIT, LEG_LIMIT, Stance, Sway, apply_lean, contact, stance_pose},
 };
 
 const HEAD_YAW_LIMIT: f32 = 45.0;
@@ -31,6 +33,8 @@ const ELBOW_BEND: f32 = 10.0;
 
 /// Padding around the reachable bounds, as a share of each side's length.
 const FRAME_PAD: f32 = 0.02;
+/// How long a change of stance takes, in seconds.
+pub const TRANSITION: f32 = 0.25;
 
 /// Arms lowered from the T-pose, elbows slightly bent. Spring chains are left to the physics.
 pub fn base_pose(sk: &Skeleton) -> Pose {
@@ -55,8 +59,9 @@ fn look(yaw: f32, pitch: f32) -> Quat {
     Quat::from_rotation_y(yaw.to_radians()) * Quat::from_rotation_x(-pitch.to_radians())
 }
 
-/// `base` plus breathing and sway (each in `-1..=1`) and head and eye angles in degrees.
-fn compose(sk: &Skeleton, base: &Pose, breath: f32, sway: f32, head: Vec2, eyes: Vec2) -> Pose {
+/// `base` plus breathing and sway (each in `-1..=1`) and head and eye angles in degrees. `planted` (0 to 1) is how
+/// much the legs counter the hip sway, which keeps standing feet still.
+fn compose(sk: &Skeleton, base: &Pose, breath: f32, sway: f32, head: Vec2, eyes: Vec2, planted: f32) -> Pose {
     let mut p = base.clone();
     let mut turn = |bone: &str, q: Quat| {
         if let Some(n) = sk.bone(bone) {
@@ -65,12 +70,12 @@ fn compose(sk: &Skeleton, base: &Pose, breath: f32, sway: f32, head: Vec2, eyes:
     };
     turn("chest", Quat::from_rotation_x(-(CHEST_BREATH * breath).to_radians()));
     turn("spine", Quat::from_rotation_x(-(SPINE_BREATH * breath).to_radians()));
-    // Hips roll; spine and legs roll back so the head stays level and the feet stay planted.
+    // Hips roll; the spine rolls back so the head stays level, and planted legs so the feet stay put.
     let roll = (HIP_SWAY * sway).to_radians();
     turn("hips", Quat::from_rotation_z(roll));
     turn("spine", Quat::from_rotation_z(-roll));
-    turn("leftUpperLeg", Quat::from_rotation_z(-roll));
-    turn("rightUpperLeg", Quat::from_rotation_z(-roll));
+    turn("leftUpperLeg", Quat::from_rotation_z(-roll * planted));
+    turn("rightUpperLeg", Quat::from_rotation_z(-roll * planted));
     turn("neck", look(head.x * NECK_SHARE, head.y * NECK_SHARE));
     turn("head", look(head.x * (1.0 - NECK_SHARE), head.y * (1.0 - NECK_SHARE)));
     turn("leftEye", look(eyes.x, eyes.y));
@@ -81,22 +86,47 @@ fn compose(sk: &Skeleton, base: &Pose, breath: f32, sway: f32, head: Vec2, eyes:
 /// Directions spring joints can lean furthest along: each way along each axis.
 pub const LEANS: [Vec3; 6] = [Vec3::X, Vec3::NEG_X, Vec3::Y, Vec3::NEG_Y, Vec3::Z, Vec3::NEG_Z];
 
-/// Every pose the animator and physics can reach at their limits: each animation extreme with spring joints at
-/// rest, then with every joint leaning as far as the physics allows along each of `leans`.
-pub fn extreme_poses(sk: &Skeleton, base: &Pose, physics: &Physics, leans: &[Vec3]) -> Vec<Pose> {
+/// Body leans and limb lags `(lean, limbs)` at the sway's limits, for `Lifted` when `moving`; else just none.
+fn sway_extremes(stance: Stance, moving: bool) -> Vec<(Vec2, Vec2)> {
+    if stance != Stance::Lifted || !moving {
+        return vec![(Vec2::ZERO, Vec2::ZERO)];
+    }
+    // Limbs given past their limits, which `apply_lean` clamps them to.
+    let limbs = ARM_LIMIT.max(LEG_LIMIT) * 4.0;
+    let mut out = vec![(Vec2::ZERO, Vec2::ZERO)];
+    for (x, y) in [(1.0, 1.0), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0)] {
+        let lean = LEAN_LIMIT * Vec2::new(x, y);
+        out.push((lean, -limbs * Vec2::new(x, y)));
+        out.push((lean, limbs * Vec2::new(x, y)));
+    }
+    out
+}
+
+/// Every pose the animator and physics can reach in `stance` at their limits: each animation extreme (and sway
+/// extreme while lifted) with spring joints at rest, then with every joint leaning as far as the physics allows
+/// along each of `leans`. With no `leans`, the sway stays at rest too. `base` is the stance's base pose and
+/// `physics` is based on it; `waist` is the sway's pivot.
+pub fn extreme_poses(sk: &Skeleton, base: &Pose, physics: &Physics, leans: &[Vec3], stance: Stance, waist: Vec3) -> Vec<Pose> {
+    let planted = if stance == Stance::Stand { 1.0 } else { 0.0 };
     let looks = [(0.0, 0.0), (1.0, 1.0), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0)];
     let mut poses = Vec::new();
     for breath in [-1.0, 1.0] {
         for sway in [-1.0, 1.0] {
             for (x, y) in looks {
                 let head = Vec2::new(x * HEAD_YAW_LIMIT, y * HEAD_PITCH_LIMIT);
-                let pose = compose(sk, base, breath, sway, head, Vec2::new(x, y) * EYE_LIMIT);
-                for &toward in [Vec3::ZERO].iter().chain(leans) {
-                    let mut p = pose.clone();
-                    for (node, q) in physics.leaning(toward) {
-                        p.set_world(node, q);
+                let pose = compose(sk, base, breath, sway, head, Vec2::new(x, y) * EYE_LIMIT, planted);
+                for (lean, limbs) in sway_extremes(stance, !leans.is_empty()) {
+                    let mut swayed = pose.clone();
+                    if lean != Vec2::ZERO {
+                        apply_lean(sk, &mut swayed, waist, lean, limbs);
                     }
-                    poses.push(p);
+                    for &toward in [Vec3::ZERO].iter().chain(leans) {
+                        let mut p = swayed.clone();
+                        for (node, q) in physics.leaning(toward) {
+                            p.set_world(node, q);
+                        }
+                        poses.push(p);
+                    }
                 }
             }
         }
@@ -104,11 +134,24 @@ pub fn extreme_poses(sk: &Skeleton, base: &Pose, physics: &Physics, leans: &[Vec
     poses
 }
 
-/// View-space vertices of every extreme pose together, and of every expression at full weight. With no `leans`,
-/// spring joints stay at rest.
-pub fn reachable_points(model: &Model, sk: &Skeleton, base: &Pose, physics: &Physics, leans: &[Vec3]) -> Vec<Vec3> {
-    let poses = extreme_poses(sk, base, physics, leans);
-    let mut points: Vec<Vec3> = poses.iter().flat_map(|p| skin_vertices(model, &sk.joint_matrices(p), None)).collect();
+/// Calls `visit` with the view-space vertices of every extreme pose of `stance`, and of every expression at full
+/// weight, one pose at a time so the points of hundreds of poses are never held together. With no `leans`, spring
+/// joints and the sway stay at rest.
+#[allow(clippy::too_many_arguments)]
+pub fn visit_reach(
+    model: &Model,
+    sk: &Skeleton,
+    base: &Pose,
+    physics: &Physics,
+    leans: &[Vec3],
+    stance: Stance,
+    waist: Vec3,
+    mut visit: impl FnMut(&[Vec3]),
+) {
+    let poses = extreme_poses(sk, base, physics, leans, stance, waist);
+    for p in &poses {
+        visit(&skin_vertices(model, &sk.joint_matrices(p), None));
+    }
     // Expressions move only vertices of the face, which spring joints don't move: check the extremes at rest,
     // and only the vertices an expression moves.
     let untilted: Vec<_> = poses.iter().step_by(leans.len() + 1).map(|p| sk.joint_matrices(p)).collect();
@@ -118,22 +161,117 @@ pub fn reachable_points(model: &Model, sk: &Skeleton, base: &Pose, physics: &Phy
             let moved: Vec<usize> =
                 (0..mesh.vertices.len()).filter(|&i| list.iter().any(|&(t, _)| mesh.targets[t][i] != Vec3::ZERO)).collect();
             for joints in &untilted {
-                points.extend(moved.iter().map(|&i| skin_vertex(mesh, i, joints, list)));
+                visit(&moved.iter().map(|&i| skin_vertex(mesh, i, joints, list)).collect::<Vec<_>>());
             }
         }
     }
-    points
 }
 
-/// Bounds of `points`, padded on every side.
-pub fn padded_bounds(points: &[Vec3]) -> (Vec3, Vec3) {
-    let (lo, hi) = points.iter().fold((Vec3::MAX, Vec3::MIN), |(lo, hi), &p| (lo.min(p), hi.max(p)));
+/// `(lo, hi)` grown to take in `more`.
+pub fn bounds((lo, hi): (Vec3, Vec3), more: &[Vec3]) -> (Vec3, Vec3) {
+    more.iter().fold((lo, hi), |(lo, hi), &p| (lo.min(p), hi.max(p)))
+}
+
+/// `(lo, hi)` padded on every side.
+pub fn padded((lo, hi): (Vec3, Vec3)) -> (Vec3, Vec3) {
     let pad = (hi - lo) * FRAME_PAD;
     (lo - pad, hi + pad)
 }
 
+const EMPTY: (Vec3, Vec3) = (Vec3::MAX, Vec3::MIN);
+
+/// What every stance needs, indexed by `Stance::index`.
+pub struct Stances {
+    pub poses: Vec<Pose>,
+    /// Physics bases (`Physics::rebase`).
+    pub bases: Vec<Vec<Quat>>,
+    /// View-space box covering everything the stance can reach.
+    pub frames: Vec<(Vec3, Vec3)>,
+    /// The click-through outline of the stance at rest, and the view-space box it is normalised to.
+    pub outlines: Vec<(Silhouette, (Vec3, Vec3))>,
+    /// The point that meets an edge (`stance::contact`).
+    pub contacts: Vec<Vec3>,
+    /// Where the pointer holds her and the sway pivots.
+    pub waist: Vec3,
+    /// Seat and soles while lifted, which decide sitting and landing.
+    pub lifted_seat: Vec3,
+    pub lifted_feet: Vec3,
+}
+
+impl Stances {
+    /// Frames every stance, with outlines of `bands` bands. `physics` must be based on the standing `base`.
+    pub fn build(model: &Model, sk: &Skeleton, base: &Pose, physics: &Physics, bands: usize) -> Stances {
+        let poses: Vec<Pose> = Stance::ALL.iter().map(|&s| stance_pose(sk, base, s)).collect();
+        let waist = contact(model, sk, &poses[Stance::Lifted.index()], Stance::Lifted);
+        // One stance after another: threads would be faster, but their allocator arenas keep about 30 MB of the
+        // freed skinning buffers for good.
+        let built: Vec<_> = Stance::ALL
+            .iter()
+            .zip(&poses)
+            .map(|(&s, pose)| {
+                let bases = if s == Stance::Stand { physics.bases() } else { physics.stance_bases(&sk.world(pose)) };
+                let mut ph = physics.clone();
+                ph.rebase(&bases);
+                let mut frame = EMPTY;
+                visit_reach(model, sk, pose, &ph, &LEANS, s, waist, |p| frame = bounds(frame, p));
+                // Two passes over the rest poses: bounds, then the outline normalised to them.
+                let mut rest = EMPTY;
+                visit_reach(model, sk, pose, &ph, &[], s, waist, |p| rest = bounds(rest, p));
+                let (min, max) = rest;
+                let extent = max - min;
+                let mut bands_of = vec![None; bands];
+                visit_reach(model, sk, pose, &ph, &[], s, waist, |points| {
+                    let normalised =
+                        points.iter().map(|p| (((p.x - min.x) / extent.x) as f64, ((max.y - p.y) / extent.y) as f64));
+                    Silhouette::add(&mut bands_of, normalised);
+                });
+                let outline = (Silhouette::from_bands(bands_of), rest);
+                let frame = padded(frame);
+                (bases, frame, outline, contact(model, sk, pose, s))
+            })
+            .collect();
+        let lifted = &poses[Stance::Lifted.index()];
+        let lifted_seat = contact(model, sk, lifted, Stance::Sit);
+        let lifted_feet = contact(model, sk, lifted, Stance::Stand);
+        let mut s = Stances {
+            poses,
+            bases: Vec::new(),
+            frames: Vec::new(),
+            outlines: Vec::new(),
+            contacts: Vec::new(),
+            waist,
+            lifted_seat,
+            lifted_feet,
+        };
+        for (bases, frame, outline, contact) in built {
+            s.bases.push(bases);
+            s.frames.push(frame);
+            s.outlines.push(outline);
+            s.contacts.push(contact);
+        }
+        s
+    }
+
+    /// The frame covering all of `stances`.
+    pub fn frame(&self, stances: &[Stance]) -> (Vec3, Vec3) {
+        stances.iter().map(|s| self.frames[s.index()]).fold((Vec3::MAX, Vec3::MIN), |(lo, hi), (a, b)| (lo.min(a), hi.max(b)))
+    }
+}
+
 pub struct Animator {
-    base: Pose,
+    poses: Vec<Pose>,
+    bases: Vec<Vec<Quat>>,
+    waist: Vec3,
+    stance: Stance,
+    /// The base pose and physics bases a transition starts from, with how planted and how lifted she was.
+    from: Pose,
+    from_bases: Vec<Quat>,
+    from_share: Vec2,
+    /// Transition progress, 0 to 1.
+    progress: f32,
+    /// Every stance the current transition passes through, which the frame must cover.
+    covered: Vec<Stance>,
+    sway: Sway,
     head_position: Vec3,
     head: Vec2,
     eyes: Vec2,
@@ -141,14 +279,85 @@ pub struct Animator {
     eyes_target: Vec2,
 }
 
+fn smoothstep(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
 impl Animator {
-    pub fn new(sk: &Skeleton, base: Pose) -> Animator {
-        let head_position = sk.bone("head").map_or(Vec3::ZERO, |h| sk.position(&base, h));
-        Animator { base, head_position, head: Vec2::ZERO, eyes: Vec2::ZERO, head_target: Vec2::ZERO, eyes_target: Vec2::ZERO }
+    pub fn new(sk: &Skeleton, stances: &Stances, stance: Stance) -> Animator {
+        let base = &stances.poses[Stance::Stand.index()];
+        let head_position = sk.bone("head").map_or(Vec3::ZERO, |h| sk.position(base, h));
+        Animator {
+            poses: stances.poses.clone(),
+            bases: stances.bases.clone(),
+            waist: stances.waist,
+            stance,
+            from: stances.poses[stance.index()].clone(),
+            from_bases: stances.bases[stance.index()].clone(),
+            from_share: Self::share_of(stance),
+            progress: 1.0,
+            covered: vec![stance],
+            sway: Sway::default(),
+            head_position,
+            head: Vec2::ZERO,
+            eyes: Vec2::ZERO,
+            head_target: Vec2::ZERO,
+            eyes_target: Vec2::ZERO,
+        }
+    }
+
+    /// How planted (legs countering the hip sway) and how lifted (swaying) a stance is.
+    fn share_of(stance: Stance) -> Vec2 {
+        Vec2::new((stance == Stance::Stand) as u8 as f32, (stance == Stance::Lifted) as u8 as f32)
     }
 
     pub fn head_position(&self) -> Vec3 {
         self.head_position
+    }
+
+    pub fn stance(&self) -> Stance {
+        self.stance
+    }
+
+    /// Stances the frame must cover now: the current one, plus those a running transition comes from.
+    pub fn covered(&self) -> &[Stance] {
+        &self.covered
+    }
+
+    /// Eases into `stance` over `TRANSITION` seconds, from wherever she is, even mid-transition.
+    pub fn set_stance(&mut self, stance: Stance) {
+        if stance == self.stance {
+            return;
+        }
+        (self.from, self.from_bases, self.from_share) = (self.base(), self.physics_bases(), self.share());
+        if !self.covered.contains(&stance) {
+            self.covered.push(stance);
+        }
+        self.stance = stance;
+        self.progress = 0.0;
+    }
+
+    fn t(&self) -> f32 {
+        smoothstep(self.progress)
+    }
+
+    fn base(&self) -> Pose {
+        if self.progress >= 1.0 {
+            self.poses[self.stance.index()].clone()
+        } else {
+            Pose::blend(&self.from, &self.poses[self.stance.index()], self.t())
+        }
+    }
+
+    fn share(&self) -> Vec2 {
+        self.from_share.lerp(Self::share_of(self.stance), self.t())
+    }
+
+    /// The physics bases for this moment (`Physics::rebase`).
+    pub fn physics_bases(&self) -> Vec<Quat> {
+        let (to, t) = (&self.bases[self.stance.index()], self.t());
+        self.from_bases.iter().zip(to).map(|(a, b)| a.slerp(*b, t)).collect()
     }
 
     /// Aims head and eyes at a view-space point, or straight ahead for `None`.
@@ -161,22 +370,37 @@ impl Animator {
         self.eyes_target = (total - self.head_target).clamp(Vec2::splat(-EYE_LIMIT), Vec2::splat(EYE_LIMIT));
     }
 
-    /// Eases head and eyes towards their targets over `dt` seconds.
-    pub fn update(&mut self, dt: f32) {
+    /// Advances `dt` seconds: eases head and eyes, runs the transition, and sways with her surface moving at
+    /// `velocity` logical pixels per second.
+    pub fn update(&mut self, dt: f32, velocity: Vec2) {
         let k = 1.0 - (-EASE_RATE * dt).exp();
         self.head += (self.head_target - self.head) * k;
         self.eyes += (self.eyes_target - self.eyes) * k;
+        if self.progress < 1.0 {
+            self.progress = (self.progress + dt / TRANSITION).min(1.0);
+            if self.progress >= 1.0 {
+                self.covered = vec![self.stance];
+            }
+        }
+        self.sway.update(dt, velocity, self.stance == Stance::Lifted);
     }
 
+    /// Whether nothing the animator does needs the full frame rate.
     pub fn settled(&self) -> bool {
-        (self.head_target - self.head).abs().max_element() < SETTLED && (self.eyes_target - self.eyes).abs().max_element() < SETTLED
+        (self.head_target - self.head).abs().max_element() < SETTLED
+            && (self.eyes_target - self.eyes).abs().max_element() < SETTLED
+            && self.progress >= 1.0
+            && !self.sway.moving()
     }
 
     /// The pose at `t` seconds since start.
     pub fn pose(&self, sk: &Skeleton, t: f32) -> Pose {
         let breath = (TAU * t / BREATH_PERIOD).sin();
         let sway = (TAU * t / SWAY_PERIOD).sin();
-        compose(sk, &self.base, breath, sway, self.head, self.eyes)
+        let share = self.share();
+        let mut p = compose(sk, &self.base(), breath, sway, self.head, self.eyes, share.x);
+        self.sway.apply(sk, &mut p, self.waist, share.y);
+        p
     }
 
     #[cfg(test)]
@@ -188,13 +412,22 @@ impl Animator {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{colliders, model::keqing, physics::Physics};
+    use crate::{colliders, model::keqing, physics::Physics, stance::Side};
+
+    fn setup() -> (Model, Skeleton, Physics, Stances) {
+        let m = keqing();
+        let sk = Skeleton::new(&m);
+        let base = base_pose(&sk);
+        let mut physics = Physics::new(&m, &sk, &base, colliders::build(&m, &sk, &base));
+        physics.pre_roll(1.0, &sk.world(&base));
+        let stances = Stances::build(&m, &sk, &base, &physics, 64);
+        (m, sk, physics, stances)
+    }
 
     #[test]
     fn look_at_clamps() {
-        let m = keqing();
-        let sk = Skeleton::new(&m);
-        let mut a = Animator::new(&sk, base_pose(&sk));
+        let (_, sk, _, st) = setup();
+        let mut a = Animator::new(&sk, &st, Stance::Stand);
         let head = a.head_position();
         a.look_at(Some(head + Vec3::new(100.0, 0.0, 0.6)));
         assert_eq!(a.head_target, Vec2::new(45.0, 0.0));
@@ -206,13 +439,12 @@ mod tests {
 
     #[test]
     fn easing_approaches_without_overshoot() {
-        let m = keqing();
-        let sk = Skeleton::new(&m);
-        let mut a = Animator::new(&sk, base_pose(&sk));
+        let (_, sk, _, st) = setup();
+        let mut a = Animator::new(&sk, &st, Stance::Stand);
         a.look_at(Some(a.head_position() + Vec3::new(100.0, 0.0, 0.6)));
         let mut last = 0.0;
         for _ in 0..120 {
-            a.update(1.0 / 60.0);
+            a.update(1.0 / 60.0, Vec2::ZERO);
             assert!(a.head.x >= last && a.head.x <= 45.0, "{}", a.head.x);
             last = a.head.x;
         }
@@ -220,42 +452,118 @@ mod tests {
     }
 
     #[test]
-    fn sampled_poses_stay_inside_frame() {
-        let m = keqing();
-        let sk = Skeleton::new(&m);
-        let base = base_pose(&sk);
-        let mut physics = Physics::new(&m, &sk, &base, colliders::build(&m, &sk, &base));
-        let (lo, hi) = padded_bounds(&reachable_points(&m, &sk, &base, &physics, &LEANS));
-        physics.pre_roll(1.0, &sk.world(&base));
-        let mut a = Animator::new(&sk, base);
-        let inside = |pose: &Pose, morphs: Option<&[Vec<(usize, f32)>]>, what: &str| {
-            for v in skin_vertices(&m, &sk.joint_matrices(pose), morphs) {
-                assert!(v.cmpge(lo).all() && v.cmple(hi).all(), "{what}: {v} outside {lo}..{hi}");
+    fn transition_eases_and_settles() {
+        let (_, sk, _, st) = setup();
+        let mut a = Animator::new(&sk, &st, Stance::Stand);
+        a.set_stance(Stance::Lifted);
+        assert_eq!(a.covered(), [Stance::Stand, Stance::Lifted]);
+        // Halfway, a second change starts from where she is.
+        a.update(TRANSITION / 2.0, Vec2::ZERO);
+        a.set_stance(Stance::Sit);
+        assert_eq!(a.covered(), [Stance::Stand, Stance::Lifted, Stance::Sit]);
+        assert!(!a.settled());
+        for _ in 0..30 {
+            a.update(1.0 / 60.0, Vec2::ZERO);
+        }
+        assert_eq!(a.covered(), [Stance::Sit]);
+        let (got, want) = (sk.joint_matrices(&a.base()), sk.joint_matrices(&st.poses[Stance::Sit.index()]));
+        assert!(got.iter().zip(&want).all(|(g, w)| g.abs_diff_eq(*w, 1e-5)));
+    }
+
+    #[test]
+    fn stand_frame_keeps_step_4_scale() {
+        let (_, _, _, st) = setup();
+        let (lo, hi) = st.frames[Stance::Stand.index()];
+        // Step 4's 314×500 surface.
+        assert!(((hi.x - lo.x) / (hi.y - lo.y) * 500.0 - 314.0).abs() < 2.0, "{lo} {hi}");
+    }
+
+    /// Steps `a` and `physics` for `frames` at 60 Hz from time `t0`, dragging the surface along `drag` (metres per
+    /// frame, `y` up) for the first half, and checks every `check`th frame's vertices against `lo..hi`, with `z`
+    /// allowed `z_slack` past it: depth only has to stay within the projection's 0.1 m of extra depth.
+    #[allow(clippy::too_many_arguments)]
+    fn run_inside(
+        m: &Model,
+        sk: &Skeleton,
+        a: &mut Animator,
+        physics: &mut Physics,
+        t0: f32,
+        frames: u32,
+        drag: Vec3,
+        check: u32,
+        (lo, hi): (Vec3, Vec3),
+        z_slack: f32,
+        what: &str,
+    ) -> Pose {
+        let (lo, hi) = (lo - Vec3::Z * z_slack, hi + Vec3::Z * z_slack);
+        let px_per_m = 500.0 / 1.6;
+        let mut pose = Pose::default();
+        for f in 0..frames {
+            let t = t0 + f as f32 / 60.0;
+            let dragging = f < frames / 2;
+            let v = if dragging { Vec2::new(drag.x, -drag.y) * 60.0 * px_per_m } else { Vec2::ZERO };
+            a.update(1.0 / 60.0, v);
+            if dragging {
+                physics.shift(drag);
             }
-        };
+            physics.rebase(&a.physics_bases());
+            pose = a.pose(sk, t);
+            physics.step(1.0 / 60.0, &sk.world(&pose));
+            physics.apply(&mut pose);
+            if f % check == check - 1 {
+                for v in skin_vertices(m, &sk.joint_matrices(&pose), None) {
+                    assert!(v.cmpge(lo).all() && v.cmple(hi).all(), "{what} t {t}: {v} outside {lo}..{hi}");
+                }
+            }
+        }
+        pose
+    }
+
+    #[test]
+    fn sampled_poses_stay_inside_frames() {
+        let (m, sk, physics, st) = setup();
         let looks = [(0.0, 0.0), (45.0, 0.0), (-45.0, 0.0), (0.0, 30.0), (0.0, -30.0), (30.0, 20.0), (-45.0, 30.0)];
-        let drags = [Vec3::X, Vec3::Y, Vec3::NEG_X, Vec3::NEG_Y];
-        for (i, (yaw, pitch)) in looks.into_iter().enumerate() {
-            a.set_look(Vec2::new(yaw, pitch), Vec2::new(yaw, pitch).clamp(Vec2::splat(-10.0), Vec2::splat(10.0)));
-            // Spread sample times over a full 28 s breathing and sway cycle.
-            let t0 = i as f32 * 4.1;
-            // One second at 60 frames per second, dragged at 2 m/s for the first half, sampled every 10 frames.
-            let mut pose = Pose::default();
-            for f in 0..60 {
-                let t = t0 + f as f32 / 60.0;
-                pose = a.pose(&sk, t);
-                if f < 30 {
-                    physics.shift(drags[i % drags.len()] * (2.0 / 60.0));
-                }
-                physics.step(1.0 / 60.0, &sk.world(&pose));
-                physics.apply(&mut pose);
-                if f % 10 == 9 {
-                    inside(&pose, None, &format!("look ({yaw}, {pitch}) t {t}"));
+        // 2 m/s, and for the sway a fast 10 m/s.
+        let drags = [Vec3::X, Vec3::Y, Vec3::NEG_X, Vec3::NEG_Y, Vec3::new(5.0, 0.0, 0.0), Vec3::new(-5.0, 5.0, 0.0)];
+        for stance in Stance::ALL {
+            let frame = st.frames[stance.index()];
+            let mut a = Animator::new(&sk, &st, stance);
+            let mut ph = physics.clone();
+            ph.rebase(&a.physics_bases());
+            ph.pre_roll(2.0, &sk.world(&a.pose(&sk, 0.0)));
+            for (i, (yaw, pitch)) in looks.into_iter().enumerate() {
+                a.set_look(Vec2::new(yaw, pitch), Vec2::new(yaw, pitch).clamp(Vec2::splat(-10.0), Vec2::splat(10.0)));
+                let what = format!("{stance:?} look ({yaw}, {pitch})");
+                // Spread sample times over a full 28 s breathing and sway cycle.
+                let drag = drags[i % drags.len()] * (2.0 / 60.0);
+                let pose = run_inside(&m, &sk, &mut a, &mut ph, i as f32 * 4.1, 60, drag, 10, frame, 0.0, &what);
+                for e in &m.expressions {
+                    let w = morph_weights(m.meshes.len(), [(e, 1.0)]);
+                    for v in skin_vertices(&m, &sk.joint_matrices(&pose), Some(&w)) {
+                        assert!(v.cmpge(frame.0).all() && v.cmple(frame.1).all(), "{what} expression {}: {v}", e.name);
+                    }
                 }
             }
-            for e in &m.expressions {
-                let w = morph_weights(m.meshes.len(), [(e, 1.0)]);
-                inside(&pose, Some(&w), &format!("look ({yaw}, {pitch}) expression {}", e.name));
+        }
+    }
+
+    #[test]
+    fn transitions_stay_inside_union_frames() {
+        let (m, sk, physics, st) = setup();
+        let others = [Stance::Stand, Stance::Sit, Stance::Cling(Side::Left), Stance::Cling(Side::Right), Stance::Hang];
+        for other in others {
+            for (from, to) in [(Stance::Lifted, other), (other, Stance::Lifted)] {
+                let mut a = Animator::new(&sk, &st, from);
+                let mut ph = physics.clone();
+                ph.rebase(&a.physics_bases());
+                ph.pre_roll(1.0, &sk.world(&a.pose(&sk, 0.0)));
+                // Dragged fast before and during the change, so the sway is at work.
+                let drag = Vec3::new(10.0 / 60.0, 0.0, 0.0);
+                run_inside(&m, &sk, &mut a, &mut ph, 0.0, 30, drag, 30, st.frame(&[from]), 0.0, &format!("{from:?} before"));
+                a.set_stance(to);
+                // Blends between two stances sweep limbs along arcs, which can bulge a little towards the viewer.
+                let union = st.frame(&[from, to]);
+                run_inside(&m, &sk, &mut a, &mut ph, 0.5, 16, drag, 4, union, 0.05, &format!("{from:?} to {to:?}"));
             }
         }
     }

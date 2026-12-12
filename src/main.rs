@@ -9,6 +9,7 @@ mod model;
 mod physics;
 mod render;
 mod skeleton;
+mod stance;
 mod surface;
 
 use std::{
@@ -23,14 +24,15 @@ use smithay_client_toolkit::{
 };
 use wayland_client::{Connection, globals::registry_queue_init};
 
-use animation::{Animator, LEANS, base_pose, padded_bounds, reachable_points};
+use animation::{Animator, Stances, base_pose};
 use app::App;
 use expression::Face;
-use geometry::Silhouette;
+use geometry::{Edge, on_edge};
 use model::Model;
 use physics::Physics;
 use render::{Renderer, WaylandHandles};
 use skeleton::Skeleton;
+use stance::Stance;
 
 /// Character height in logical pixels.
 const CHARACTER_HEIGHT: f64 = 500.0;
@@ -52,25 +54,23 @@ fn main() {
         log::debug!("collider on node {}: radius {:.3} m, length {:.3} m", c.node, c.radius, c.a.distance(c.b));
     }
     let mut physics = Physics::new(&model, &skeleton, &base, colliders);
-
-    // The frame covers every pose the animator and physics can reach, so it never needs rebuilding while she
-    // moves. The click-through outline covers her with hair and skirt at rest: a clickable box around everywhere
-    // they could swing would catch clicks meant for windows beside her.
-    let started = Instant::now();
-    let (frame_min, frame_max) = padded_bounds(&reachable_points(&model, &skeleton, &base, &physics, &LEANS));
-    let extent = frame_max - frame_min;
-    let silhouette = Silhouette::new(
-        reachable_points(&model, &skeleton, &base, &physics, &[])
-            .iter()
-            .map(|p| (((p.x - frame_min.x) / extent.x) as f64, ((frame_max.y - p.y) / extent.y) as f64)),
-        SILHOUETTE_BANDS,
-    );
-    let size = (CHARACTER_HEIGHT * (extent.x / extent.y) as f64, CHARACTER_HEIGHT);
-    log::debug!("framed the reach of every pose and expression in {:.2?}", started.elapsed());
-    log::info!("character {:.0}x{:.0}", size.0, size.1);
-
     // Start settled, so nothing jumps when she first appears.
     physics.pre_roll(1.0, &skeleton.world(&base));
+
+    // Each stance's frame covers every pose the animator and physics can reach in it, so it never needs
+    // rebuilding while she moves. Its click-through outline covers her with hair and skirt at rest: a clickable
+    // box around everywhere they could swing would catch clicks meant for windows beside her.
+    let started = Instant::now();
+    let mut stances = Stances::build(&model, &skeleton, &base, &physics, SILHOUETTE_BANDS);
+    let outlines = std::mem::take(&mut stances.outlines);
+    log::info!("framed the reach of every stance and expression in {:.2?}", started.elapsed());
+    let (stand_min, stand_max) = stances.frames[Stance::Stand.index()];
+    // Pixels per metre, the same in every stance: standing, she is `CHARACTER_HEIGHT` tall with her reach.
+    let ppm = CHARACTER_HEIGHT / (stand_max.y - stand_min.y) as f64;
+    for s in Stance::ALL {
+        let (min, max) = stances.frames[s.index()];
+        log::info!("{s:?}: {:.0}x{:.0}", ((max.x - min.x) as f64 * ppm).ceil(), ((max.y - min.y) as f64 * ppm).ceil());
+    }
     let seed = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64);
     let face = Face::new(model.expressions.clone(), model.meshes.len(), seed);
 
@@ -96,7 +96,7 @@ fn main() {
     // the end of `main`.
     let renderer = unsafe {
         let (renderer, target) =
-            Renderer::new(WaylandHandles { display, surface: surface::surface_ptr(&probe) }, &model, frame_min, frame_max);
+            Renderer::new(WaylandHandles { display, surface: surface::surface_ptr(&probe) }, &model, stand_min, stand_max);
         drop(target);
         renderer
     };
@@ -115,15 +115,20 @@ fn main() {
         pet: None,
         grab: None,
         renderer,
-        size,
-        silhouette,
-        frame_min,
-        frame_max,
-        animator: Animator::new(&skeleton, base),
+        size: (0.0, 0.0),
+        frame: (stand_min, stand_max),
+        pending_frame: None,
+        ppm,
+        outlines,
+        animator: Animator::new(&skeleton, &stances, Stance::Stand),
+        stances,
         skeleton,
         physics,
         face,
         drag: None,
+        attached: None,
+        unsnapped: None,
+        motion: (0.0, 0.0),
         pointer_local: None,
         start: now,
         last_draw: now,
@@ -143,7 +148,12 @@ fn main() {
         .or(outputs.first())
         .cloned()
         .unwrap_or_else(|| fail("no outputs with a known position and size"));
-    let origin = (area.x + (area.w - size.0) / 2.0, area.y + (area.h - size.1) / 2.0);
+    app.frame = app.fit(app.frame);
+    app.size = app.size_of(app.frame);
+    app.renderer.set_frame(app.frame.0, app.frame.1);
+    // Standing on the middle of the bottom edge.
+    let soles = app.px(app.stances.contacts[Stance::Stand.index()]);
+    let origin = on_edge(area, Edge::Bottom, soles, (area.x + (area.w - app.size.0) / 2.0, 0.0));
     log::info!("starting on {} at {:?}", app.output_state.info(&output).and_then(|i| i.name).unwrap_or_default(), origin);
     app.pet = Some(app.new_pet(&qh, output, area, origin));
 
