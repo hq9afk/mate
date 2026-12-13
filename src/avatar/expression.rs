@@ -72,7 +72,8 @@ impl Face {
         let mut face = Face {
             blink: find("blink"),
             joy: find("joy"),
-            surprised: find("Surprised"),
+            // `keqing.vrm`'s custom group, VRM 1.0's preset, else the open mouth.
+            surprised: expressions.iter().position(|e| e.name.eq_ignore_ascii_case("surprised")).or(find("o")),
             fun: find("fun"),
             expressions,
             meshes,

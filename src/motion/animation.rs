@@ -31,7 +31,8 @@ const ELBOW_BEND: f32 = 10.0;
 const FRAME_PAD: f32 = 0.02; // share of each side
 pub const TRANSITION: f32 = 0.25; // s per stance change
 pub const ACTION_FADE: f32 = 1.0; // s; ME's `IDLE_TRANSITION_TIME`
-const CLIP_FRAMING: f32 = 1.0; // clip samples/s when framing
+const CLIP_FRAMING: f32 = 1.0; // clip samples/s with every look and lean
+const CLIP_BARE: usize = 10; // bare clip samples per framing sample
 
 /// Arms lowered from the T-pose, elbows slightly bent. Spring chains are left to the physics.
 pub fn base_pose(sk: &Skeleton) -> Pose {
@@ -99,7 +100,8 @@ fn sway_extremes(stance: Stance, moving: bool) -> Vec<(Vec2, Vec2)> {
     out
 }
 
-const CYCLE_EXTREMES: [f32; 4] = [0.0, 0.25 * TAU, 0.5 * TAU, 0.75 * TAU]; // phases bounding a walk
+// Phases bounding a walk; eighths, since on some legs the foot peaks between quarters.
+const CYCLE_EXTREMES: [f32; 8] = [0.0, 0.125 * TAU, 0.25 * TAU, 0.375 * TAU, 0.5 * TAU, 0.625 * TAU, 0.75 * TAU, 0.875 * TAU];
 
 /**
 Every pose the animator and physics can reach in `stance` at their limits: each animation extreme (and sway
@@ -190,16 +192,19 @@ pub fn visit_reach(
 
 /**
 A clip's pose with head and eyes at each look-at limit, each with spring joints at rest and leaning along each of
-`LEANS`: breathing and sway are left out, as the frame's padding covers them.
+`LEANS`; only the pose looking ahead at rest unless `full`. Breathing and sway are left out, as the frame's
+padding covers them.
 */
-fn clip_extremes(sk: &Skeleton, clip: &Pose, physics: &Physics, stance: Stance) -> Vec<Pose> {
+fn clip_extremes(sk: &Skeleton, clip: &Pose, physics: &Physics, stance: Stance, full: bool) -> Vec<Pose> {
     let planted = if stance.planted() { 1.0 } else { 0.0 };
+    let looks = [(0.0, 0.0), (1.0, 1.0), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0)];
+    let (looks, leans) = if full { (&looks[..], &LEANS[..]) } else { (&looks[..1], &[][..]) };
     let mut poses = Vec::new();
-    for (x, y) in [(0.0, 0.0), (1.0, 1.0), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0)] {
+    for &(x, y) in looks {
         let head = Vec2::new(x * HEAD_YAW_LIMIT, y * HEAD_PITCH_LIMIT);
         let pose = compose(sk, clip, 0.0, 0.0, head, Vec2::new(x, y) * EYE_LIMIT, planted);
         let world = sk.world(&pose);
-        for &toward in [Vec3::ZERO].iter().chain(&LEANS) {
+        for &toward in [Vec3::ZERO].iter().chain(leans) {
             let mut p = pose.clone();
             for (node, q) in physics.leaning(toward, &world) {
                 p.set_world(node, q);
@@ -278,8 +283,10 @@ impl Stances {
                     _ => Vec::new(),
                 };
                 for clip in played {
-                    for i in 0..(clip.length * CLIP_FRAMING).ceil() as usize {
-                        for p in clip_extremes(sk, &clip.sample(i as f32 / CLIP_FRAMING), &ph, s) {
+                    // Bare samples between full ones catch hands that peak between seconds.
+                    let rate = CLIP_FRAMING * CLIP_BARE as f32;
+                    for i in 0..(clip.length * rate).ceil() as usize {
+                        for p in clip_extremes(sk, &clip.sample(i as f32 / rate), &ph, s, i % CLIP_BARE == 0) {
                             frame = bounds(frame, &skin_vertices(model, &sk.joint_matrices(&p), None));
                         }
                     }
@@ -622,7 +629,10 @@ mod tests {
     use crate::{desktop::behaviour::SETTLE, motion::clip::baked, motion::colliders, avatar::model::keqing, motion::physics::Physics, motion::stance::Side};
 
     fn setup() -> (Model, Skeleton, Physics, Stances) {
-        let m = keqing();
+        setup_with(keqing())
+    }
+
+    fn setup_with(m: Model) -> (Model, Skeleton, Physics, Stances) {
         let sk = Skeleton::new(&m);
         let base = base_pose(&sk);
         let mut physics = Physics::new(&m, &sk, &base, colliders::build(&m, &sk, &base));
@@ -736,24 +746,28 @@ mod tests {
     #[test]
     fn sampled_poses_stay_inside_frames() {
         let (m, sk, physics, st) = setup();
+        poses_inside_frames(&m, &sk, &physics, &st);
+    }
+
+    fn poses_inside_frames(m: &Model, sk: &Skeleton, physics: &Physics, st: &Stances) {
         let looks = [(0.0, 0.0), (45.0, 0.0), (-45.0, 0.0), (0.0, 30.0), (0.0, -30.0), (30.0, 20.0), (-45.0, 30.0)];
         // 2 m/s, and for the sway a fast 10 m/s.
         let drags = [Vec3::X, Vec3::Y, Vec3::NEG_X, Vec3::NEG_Y, Vec3::new(5.0, 0.0, 0.0), Vec3::new(-5.0, 5.0, 0.0)];
         for stance in Stance::ALL {
             let frame = st.frames[stance.index()];
-            let mut a = Animator::new(&sk, &st, stance);
+            let mut a = Animator::new(sk, st, stance);
             let mut ph = physics.clone();
             ph.rebase(&a.physics_bases());
-            ph.pre_roll(2.0, &sk.world(&a.pose(&sk, 0.0)));
+            ph.pre_roll(2.0, &sk.world(&a.pose(sk, 0.0)));
             for (i, (yaw, pitch)) in looks.into_iter().enumerate() {
                 a.set_look(Vec2::new(yaw, pitch), Vec2::new(yaw, pitch).clamp(Vec2::splat(-10.0), Vec2::splat(10.0)));
                 let what = format!("{stance:?} look ({yaw}, {pitch})");
                 // Spread sample times over a full 28 s breathing and sway cycle.
                 let drag = drags[i % drags.len()] * (2.0 / 60.0);
-                let pose = run_inside(&m, &sk, &mut a, &mut ph, i as f32 * 4.1, 60, drag, 10, frame, 0.0, &what);
+                let pose = run_inside(m, sk, &mut a, &mut ph, i as f32 * 4.1, 60, drag, 10, frame, 0.0, &what);
                 for e in &m.expressions {
                     let w = morph_weights(m.meshes.len(), [(e, 1.0)]);
-                    for v in skin_vertices(&m, &sk.joint_matrices(&pose), Some(&w)) {
+                    for v in skin_vertices(m, &sk.joint_matrices(&pose), Some(&w)) {
                         assert!(v.cmpge(frame.0).all() && v.cmple(frame.1).all(), "{what} expression {}: {v}", e.name);
                     }
                 }
@@ -786,24 +800,47 @@ mod tests {
     #[test]
     fn clips_stay_inside_frames() {
         let (m, sk, physics, st) = setup();
+        clips_inside_frames(&m, &sk, &physics, &st);
+    }
+
+    fn clips_inside_frames(m: &Model, sk: &Skeleton, physics: &Physics, st: &Stances) {
         let still = Vec3::ZERO;
         // Every idle action standing, faded in and out, and the whole dragging loop while dragged.
         for i in 0..st.clips.idles.len() {
-            let mut a = Animator::new(&sk, &st, Stance::Stand);
+            let mut a = Animator::new(sk, st, Stance::Stand);
             let mut ph = physics.clone();
             a.act(Some(i));
             let frames = ((st.clips.idles[i].length + ACTION_FADE) * 60.0) as u32;
             let what = format!("{}", st.clips.idles[i].name);
-            run_inside(&m, &sk, &mut a, &mut ph, 0.0, frames, still, 15, st.acting, 0.0, &what);
+            run_inside(m, sk, &mut a, &mut ph, 0.0, frames, still, 15, st.acting, 0.0, &what);
             a.act(None);
-            run_inside(&m, &sk, &mut a, &mut ph, 0.0, 66, still, 6, st.acting, 0.0, &format!("{what} out"));
+            run_inside(m, sk, &mut a, &mut ph, 0.0, 66, still, 6, st.acting, 0.0, &format!("{what} out"));
         }
-        let mut a = Animator::new(&sk, &st, Stance::Lifted);
+        let mut a = Animator::new(sk, st, Stance::Lifted);
         let mut ph = physics.clone();
         ph.rebase(&a.physics_bases());
         let frames = (st.clips.dragging.as_ref().unwrap().length * 60.0 * 2.0) as u32;
         let drag = Vec3::new(2.0 / 60.0, 1.0 / 60.0, 0.0);
-        run_inside(&m, &sk, &mut a, &mut ph, 0.0, frames, drag, 15, st.frame(&[Stance::Lifted]), 0.0, "dragging loop");
+        run_inside(m, sk, &mut a, &mut ph, 0.0, frames, drag, 15, st.frame(&[Stance::Lifted]), 0.0, "dragging loop");
+    }
+
+    /**
+    The startup pipeline and the frame checks on every model in `$MATE_MODELS` (`:`-separated):
+    `MATE_MODELS=a.vrm:b.vrm ./build.sh test any_model -- --ignored`.
+    */
+    #[test]
+    #[ignore]
+    fn any_model() {
+        let paths = std::env::var("MATE_MODELS").expect("MATE_MODELS");
+        for path in paths.split(':') {
+            eprintln!("{path}");
+            let (m, sk, physics, st) = setup_with(Model::load(std::path::Path::new(path)).unwrap());
+            assert!(!physics.moving(), "{path}: physics still moving after the pre-roll");
+            let clips = &st.clips;
+            assert!(clips.idles.len() == 18 && clips.dragging.is_some() && clips.sit.is_some(), "{path}: clips missing");
+            poses_inside_frames(&m, &sk, &physics, &st);
+            clips_inside_frames(&m, &sk, &physics, &st);
+        }
     }
 
     #[test]

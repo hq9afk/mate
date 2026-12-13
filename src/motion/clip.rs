@@ -10,7 +10,7 @@ use crate::avatar::skeleton::{Pose, Skeleton, World};
 const DRAGGING: &str = "DRAGGING"; // drag loop
 const SIT: &str = "SIT"; // sit clip
 const BASE_IDLE: &str = "IDLE_01"; // ME's `PET_IDLE`; procedural idle covers it
-const FIT: f32 = 1e-3; // m, max T-pose mismatch
+const FIT: f32 = 0.25; // max T-pose mismatch, in body sizes
 
 pub struct Clip {
     pub name: String,
@@ -60,6 +60,13 @@ fn fit_axes(unity: &[Vec3], ours: &[Vec3]) -> (Axes, f32) {
     best
 }
 
+/// `pts` centred on their mean and divided by their RMS distance from it, and that distance: the body's size.
+fn normalised(pts: &[Vec3]) -> (Vec<Vec3>, f32) {
+    let mean = pts.iter().sum::<Vec3>() / pts.len().max(1) as f32;
+    let size = (pts.iter().map(|p| p.distance_squared(mean)).sum::<f32>() / pts.len().max(1) as f32).sqrt();
+    (pts.iter().map(|p| (*p - mean) / size).collect(), size)
+}
+
 fn floats(v: &Value) -> Result<Vec<f32>, String> {
     v.as_array().ok_or("expected an array")?.iter().map(|x| x.as_f64().map(|f| f as f32).ok_or("expected a number".into())).collect()
 }
@@ -79,7 +86,10 @@ fn list<T>(v: &Value, each: impl Fn(&Value) -> Result<T, String>) -> Result<Vec<
 }
 
 impl Clip {
-    /// Loads a baked clip for `sk`, which must be the rig it was baked on.
+    /**
+    Loads a baked clip for `sk`, any humanoid rig: turns are relative to each bone's T-pose, so only the axis
+    mapping and the body's size need fitting.
+    */
     pub fn load(path: &Path, sk: &Skeleton) -> Result<Clip, String> {
         let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
         let json: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
@@ -98,16 +108,22 @@ impl Clip {
         let rest = Pose::default();
         let (unity, ours): (Vec<Vec3>, Vec<Vec3>) =
             nodes.iter().zip(&tpose).filter_map(|(n, &u)| n.map(|n| (u, sk.position(&rest, n)))).unzip();
+        if unity.len() < 3 {
+            return Err("the model has too few humanoid bones".into());
+        }
+        // Fitted at one size, so other proportions only cost a small mismatch.
+        let ((unity, unity_size), (ours, our_size)) = (normalised(&unity), normalised(&ours));
         let (axes, err) = fit_axes(&unity, &ours);
         if err > FIT {
-            return Err(format!("its T-pose is {:.1} mm off the model's: baked on another rig?", err * 1e3));
+            return Err(format!("its T-pose is {err:.2} body sizes off the model's: not a T-pose?"));
         }
+        let scale = our_size / unity_size;
         let keep: Vec<usize> = (0..nodes.len()).filter(|&i| nodes[i].is_some()).collect();
         let turns = list(field("rotations")?, |frame| {
             let qs = list(frame, quat)?;
             Ok(keep.iter().map(|&i| axes.turn(qs[i])).collect())
         })?;
-        let hips: Vec<Vec3> = list(field("hips")?, vec3)?.into_iter().map(|h| axes.vector(h)).collect();
+        let hips: Vec<Vec3> = list(field("hips")?, vec3)?.into_iter().map(|h| axes.vector(h) * scale).collect();
         if turns.is_empty() || turns.len() != hips.len() {
             return Err("frame counts don't match".into());
         }

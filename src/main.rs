@@ -76,7 +76,7 @@ fn main() {
     clickable box around everywhere they could swing would catch clicks meant for windows beside it.
     */
     let started = Instant::now();
-    let clips = Clips::load(&path.parent().unwrap_or(Path::new(".")).join("clips"), &skeleton);
+    let clips = Clips::load(&clips_dir(&path), &skeleton);
     log::info!(
         "loaded {} idle actions{}{} in {:.2?}",
         clips.idles.len(),
@@ -234,6 +234,13 @@ fn model_path(arg: Option<std::ffi::OsString>) -> PathBuf {
         return installed.into();
     }
     Path::new(env!("CARGO_MANIFEST_DIR")).join("asset/keqing.vrm")
+}
+
+/// `clips/` beside the model, else the installed clips, else the source tree's; they fit any humanoid rig.
+fn clips_dir(model: &Path) -> PathBuf {
+    let beside = model.parent().unwrap_or(Path::new(".")).join("clips");
+    let others = [Path::new("/usr/share/mate/clips").into(), Path::new(env!("CARGO_MANIFEST_DIR")).join("asset/clips")];
+    std::iter::once(beside.clone()).chain(others).find(|d| d.is_dir()).unwrap_or(beside)
 }
 
 fn fail(msg: &str) -> ! {
