@@ -37,6 +37,7 @@ use crate::{
 
 const LOOK_DISTANCE: f32 = 0.6; // m before the head; smaller turns more
 const IDLE_FRAME: Duration = Duration::from_millis(33); // 30 fps when idle
+const CURSOR_IDLE: Duration = Duration::from_secs(5); // still this long: stop looking at it
 
 pub const SNAP_HOLD: Duration = Duration::from_secs(1); // held this long to attach
 pub const UNSNAP_COOLDOWN: Duration = Duration::from_millis(300); // before attaching again
@@ -108,6 +109,8 @@ pub struct App {
     pub unsnapped: Option<Instant>,
     pub motion: (f64, f64), // px since last frame, for sway
     pub pointer_local: Option<(f64, f64)>, // look target without Hyprland
+    pub last_cursor: Option<(f64, f64)>, // for `CURSOR_IDLE`
+    pub cursor_moved: Instant,
     pub saved: Option<Saved>, // last written
 
     pub start: Instant,
@@ -192,6 +195,13 @@ impl App {
             Some((x, y)) => pet.area.contains(x, y).then(|| (x - origin.0, y - origin.1)),
             None => self.pointer_local,
         };
+        // A cursor left still is no longer looked at, until it moves again.
+        let seen = cursor.or(self.pointer_local);
+        if seen != self.last_cursor {
+            self.last_cursor = seen;
+            self.cursor_moved = Instant::now();
+        }
+        let local = local.filter(|_| self.cursor_moved.elapsed() < CURSOR_IDLE);
         let target = local.map(|l| self.look_point(l));
         self.animator.look_at(target);
 

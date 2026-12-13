@@ -160,6 +160,8 @@ fn main() {
         unsnapped: None,
         motion: (0.0, 0.0),
         pointer_local: None,
+        last_cursor: None,
+        cursor_moved: now,
         saved: None,
         start: now,
         last_draw: now,
