@@ -176,18 +176,18 @@ impl App {
 
     /// Called from the current surface's frame callback and after its first configure.
     pub fn tick(&mut self, qh: &QueueHandle<Self>) {
-        // Pointer events stop once the cursor outruns the outline or crosses a monitor, so follow it every frame too.
+        // One query a frame; pointer events stop once the cursor outruns the outline or crosses a monitor.
+        let cursor = hyprland::cursor_pos().map(|(x, y)| (x as f64, y as f64));
         if self.drag.as_ref().is_some_and(|d| !d.released)
-            && let Some((x, y)) = hyprland::cursor_pos()
+            && let Some(c) = cursor
         {
-            self.drag_to(qh, (x as f64, y as f64));
+            self.drag_to(qh, c);
         }
         let Some(pet) = &self.pet else { return };
         if !pet.configured || pet.frame_pending {
             return;
         }
         let origin = pet.origin;
-        let cursor = hyprland::cursor_pos().map(|(x, y)| (x as f64, y as f64)); // own output only
         let local = match cursor {
             Some((x, y)) => pet.area.contains(x, y).then(|| (x - origin.0, y - origin.1)),
             None => self.pointer_local,

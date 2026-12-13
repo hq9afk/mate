@@ -1,6 +1,9 @@
-use smithay_client_toolkit::seat::{
-    Capability, SeatHandler, SeatState,
-    pointer::{PointerEvent, PointerEventKind, PointerHandler},
+use smithay_client_toolkit::{
+    seat::{
+        Capability, SeatHandler, SeatState,
+        pointer::{PointerEvent, PointerEventKind, PointerHandler},
+    },
+    shell::{WaylandSurface, wlr_layer::KeyboardInteractivity},
 };
 use wayland_client::{
     Connection, QueueHandle,
@@ -62,17 +65,19 @@ impl PointerHandler for App {
                     .map(|(x, y)| (x as f64, y as f64))
                     .unwrap_or((surface_origin.0 + lx, surface_origin.1 + ly))
             };
+            // With Hyprland, `App::tick` follows the drag once a frame; a socket query per motion event lags behind.
+            let follow = self.drag.as_ref().is_some_and(|d| !d.released) && !hyprland::available();
             match event.kind {
                 PointerEventKind::Enter { .. } | PointerEventKind::Motion { .. } if current => {
                     self.pointer_local = Some((lx, ly));
                     self.face.hover(true);
-                    if self.drag.as_ref().is_some_and(|d| !d.released) {
-                        self.drag_to(qh, global());
+                    if follow {
+                        self.drag_to(qh, (surface_origin.0 + lx, surface_origin.1 + ly));
                     }
                 }
                 PointerEventKind::Motion { .. } => {
-                    if self.drag.as_ref().is_some_and(|d| !d.released) {
-                        self.drag_to(qh, global());
+                    if follow {
+                        self.drag_to(qh, (surface_origin.0 + lx, surface_origin.1 + ly));
                     }
                 }
                 PointerEventKind::Leave { .. } if current => {
@@ -95,6 +100,14 @@ impl PointerHandler for App {
                     }
                     self.animator.act(None);
                     self.face.press();
+                    /*
+                    Hyprland holds the pointer on a pressed surface only while some surface has keyboard focus; on
+                    empty workspaces none has, so the model takes it until released.
+                    */
+                    if let Some(pet) = &self.pet {
+                        pet.surface.set_keyboard_interactivity(KeyboardInteractivity::OnDemand);
+                        pet.surface.commit();
+                    }
                 }
                 PointerEventKind::Release { button: BTN_LEFT, .. } if let Some(drag) = &mut self.drag => {
                     if drag.since.elapsed() < DRAG_LOCK {
@@ -162,6 +175,11 @@ impl App {
     pub fn release(&mut self, qh: &QueueHandle<Self>) {
         self.drag = None;
         self.grab = None;
+        // Gives keyboard focus back; a surface made on another output during the drag never took it.
+        if let Some(pet) = &self.pet {
+            pet.surface.set_keyboard_interactivity(KeyboardInteractivity::None);
+            pet.surface.commit();
+        }
         self.face.release();
         if self.attached.is_none() {
             self.put_down(qh);
