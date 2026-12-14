@@ -15,7 +15,7 @@ use std::time::Instant;
 use crate::{
     desktop::geometry::{Rect, area_at, lands, on_edge, outer, snap},
     desktop::hyprland,
-    motion::animation::TRANSITION,
+    motion::animation::{TRANSITION, smoothstep},
     motion::stance::Stance,
     shell::app::{App, DRAG_LOCK, Drag, NOTCH, SIT_SNAP, SNAP, SNAP_HOLD, UNSNAP, UNSNAP_COOLDOWN, ZOOM_STEP},
     shell::surface::output_areas,
@@ -148,7 +148,10 @@ impl App {
     */
     pub fn drag_to(&mut self, qh: &QueueHandle<Self>, cursor: (f64, f64)) {
         let Some(drag) = &self.drag else { return };
-        let (off, held) = (drag.offset, drag.since.elapsed());
+        let held = drag.since.elapsed();
+        // Once past a click, the grab point eases to the waist, as if picked up by it.
+        let k = 1.0 - smoothstep((held.saturating_sub(DRAG_LOCK).as_secs_f32()) / TRANSITION) as f64;
+        let off = (drag.offset.0 * k, drag.offset.1 * k);
         let waist = self.px(self.stances.waist);
         let free = (cursor.0 - off.0 - waist.0, cursor.1 - off.1 - waist.1); // hanging from the pointer
         let outputs = output_areas(&self.output_state);
@@ -165,7 +168,9 @@ impl App {
             }
         } else if held >= SNAP_HOLD && self.unsnapped.is_none_or(|t| t.elapsed() >= UNSNAP_COOLDOWN) {
             let seat = self.px(self.stances.lifted_seat);
-            if snap(&areas, i, (free.0 + seat.0, free.1 + seat.1), SIT_SNAP) {
+            // By the model's placed seat, kept inside its output, so drag speed and grab point don't matter.
+            let placed = self.pet.as_ref().filter(|p| p.output == outputs[i].0).map(|p| p.origin);
+            if placed.is_some_and(|o| snap(&areas, i, (o.0 + seat.0, o.1 + seat.1), SIT_SNAP)) {
                 self.attached = Some(cursor);
                 self.set_stance(Stance::Sit, TRANSITION);
             }

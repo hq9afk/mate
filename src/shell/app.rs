@@ -41,7 +41,7 @@ const CURSOR_IDLE: Duration = Duration::from_secs(5); // still this long: stop l
 
 pub const SNAP_HOLD: Duration = Duration::from_secs(1); // held this long to attach
 pub const UNSNAP_COOLDOWN: Duration = Duration::from_millis(300); // before attaching again
-pub const SIT_SNAP: f64 = 25.0; // px from seat to edge to attach
+pub const SIT_SNAP: f64 = 20.0; // px from seat to edge to attach
 pub const UNSNAP: f64 = 50.0; // px pull to lift off
 pub const SNAP: f64 = 40.0; // px from feet to edge to land
 
@@ -53,11 +53,11 @@ pub const ZOOM_MAX: f64 = 2.0;
 pub const DRAG_LOCK: Duration = Duration::from_millis(300); // shortest drag; ME's `dragLockTimer`
 
 /**
-The model is held: where the pointer holds the model, relative to its waist, and since when. As in Mate Engine, the grab
-point stays where the model was pressed.
+The model is held: where the pointer pressed the model, relative to its waist, and since when. Past `DRAG_LOCK` the
+grab point eases to the waist.
 */
 pub struct Drag {
-    pub offset: (f64, f64), // pointer minus waist, px
+    pub offset: (f64, f64), // pointer minus waist at press, px
     pub since: Instant,
     pub released: bool, // let go when `DRAG_LOCK` ends
 }
