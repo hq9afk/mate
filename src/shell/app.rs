@@ -38,6 +38,8 @@ use crate::{
 const LOOK_DISTANCE: f32 = 0.6; // m before the head; smaller turns more
 pub const IDLE_FRAME: Duration = Duration::from_millis(33); // 30 fps when idle
 const CURSOR_IDLE: Duration = Duration::from_secs(5); // still this long: stop looking at it
+const CURSOR_POLL: Duration = Duration::from_millis(50); // shortest gap between Hyprland cursor queries, unless held
+const REFRESH_SLACK: Duration = Duration::from_millis(20); // a draw due sooner waits for a frame callback
 
 pub const SNAP_HOLD: Duration = Duration::from_millis(400); // held this long to attach
 pub const UNSNAP_COOLDOWN: Duration = Duration::from_millis(300); // before attaching again
@@ -111,9 +113,13 @@ pub struct App {
     pub pointer_local: Option<(f64, f64)>, // look target without Hyprland
     pub last_cursor: Option<(f64, f64)>,   // for `CURSOR_IDLE`
     pub cursor_moved: Instant,
-    pub saved: Option<Saved>, // last written
+    pub cursor: Option<(f64, f64)>, // Hyprland's last answer, global px
+    pub last_poll: Instant,         // of `cursor`
+    pub saved: Option<Saved>,       // last written
 
-    pub idle_frame: Duration, // between frames when idle
+    pub idle_frame: Duration,        // between frames when idle
+    pub min_frame: Option<Duration>, // between frames at full rate and not held; `None`: every frame callback
+    pub wake: Option<Instant>,       // tick then, with no frame callback outstanding
     pub start: Instant,
     pub last_draw: Instant,
     pub last_update: Instant,
@@ -178,13 +184,41 @@ impl App {
         }
     }
 
-    /// Called from the current surface's frame callback and after its first configure.
+    /// Whether anything moves, so frames are drawn at the full rate rather than `idle_frame`.
+    fn full_rate(&self) -> bool {
+        self.drag.is_some()
+            || !self.animator.settled()
+            || self.physics.moving()
+            || self.face.transitioning()
+            || self.behaviour.moving()
+    }
+
+    /// When the next frame is due; held, at every frame callback.
+    fn next_draw(&self, full_rate: bool) -> Instant {
+        let gap = match (full_rate, &self.drag) {
+            (false, _) => self.idle_frame,
+            (true, Some(_)) => Duration::ZERO,
+            (true, None) => self.min_frame.unwrap_or(Duration::ZERO),
+        };
+        self.last_draw + gap
+    }
+
+    /// Called from the current surface's frame callback, after its first configure and at `wake`.
     pub fn tick(&mut self, qh: &QueueHandle<Self>) {
-        // One query a frame; pointer events stop once the cursor outruns the outline or crosses a monitor.
-        let cursor = hyprland::cursor_pos().map(|(x, y)| (x as f64, y as f64));
-        if self.drag.as_ref().is_some_and(|d| !d.released)
-            && let Some(c) = cursor
-        {
+        self.wake = None;
+        let now = Instant::now();
+        let held = self.drag.as_ref().is_some_and(|d| !d.released);
+        let due = self.pet.as_ref().is_some_and(|p| !p.drawn) || now >= self.next_draw(self.full_rate());
+        /*
+        Held, every tick: pointer events stop once the cursor outruns the outline or crosses a monitor. Otherwise only
+        on ticks that draw, and at most every `CURSOR_POLL`; each query is a round trip to Hyprland.
+        */
+        if held || (due && now - self.last_poll >= CURSOR_POLL) {
+            self.cursor = hyprland::cursor_pos().map(|(x, y)| (x as f64, y as f64));
+            self.last_poll = now;
+        }
+        let cursor = self.cursor;
+        if held && let Some(c) = cursor {
             self.drag_to(qh, c);
         }
         let Some(pet) = &self.pet else { return };
@@ -225,17 +259,18 @@ impl App {
             self.release(qh);
         }
         let now = Instant::now();
-        let full_rate = self.drag.is_some()
-            || !self.animator.settled()
-            || self.physics.moving()
-            || self.face.transitioning()
-            || self.behaviour.moving();
+        let next = self.next_draw(self.full_rate());
         let pet = self.pet.as_mut().unwrap();
+        if pet.drawn && next > now + REFRESH_SLACK {
+            // Not due within a refresh: no frame callback, so no wakeup at every vblank; the main loop ticks at `wake`.
+            self.wake = Some(next);
+            return;
+        }
         let surface = pet.surface.wl_surface();
         surface.frame(qh, FrameCallbackData(surface.clone()));
         pet.frame_pending = true;
-        if pet.drawn && !full_rate && now - self.last_draw < self.idle_frame {
-            // Nothing worth a frame yet; just ask to be woken at the next one.
+        if pet.drawn && now < next {
+            // Due within a refresh; just ask to be woken at the next one.
             pet.surface.commit();
             return;
         }

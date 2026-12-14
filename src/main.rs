@@ -6,16 +6,17 @@ mod shell;
 
 use std::{
     ffi::c_void,
+    os::fd::AsRawFd,
     path::{Path, PathBuf},
     ptr::NonNull,
-    time::{Instant, SystemTime},
+    time::{Duration, Instant, SystemTime},
 };
 
 use smithay_client_toolkit::{
     compositor::CompositorState, output::OutputState, registry::RegistryState, seat::SeatState,
     shell::wlr_layer::LayerShell,
 };
-use wayland_client::{Connection, globals::registry_queue_init};
+use wayland_client::{Connection, EventQueue, backend::WaylandError, globals::registry_queue_init};
 
 use avatar::{expression::Face, model::Model, skeleton::Skeleton};
 use desktop::{
@@ -176,8 +177,12 @@ fn main() {
         pointer_local: None,
         last_cursor: None,
         cursor_moved: now,
+        cursor: None,
+        last_poll: now.checked_sub(Duration::from_secs(1)).unwrap_or(now),
         saved: None,
         idle_frame: settings.idle_frame,
+        min_frame: settings.min_frame,
+        wake: None,
         start: now,
         last_draw: now,
         last_update: now,
@@ -239,11 +244,45 @@ fn main() {
     app.pet = Some(app.new_pet(&qh, output, area, origin));
 
     while !app.exit {
-        if let Err(e) = queue.blocking_dispatch(&mut app) {
+        if let Err(e) = dispatch(&mut queue, &mut app) {
             fail(&format!("Wayland connection error: {e}"));
         }
     }
     log::info!("surface closed, exiting");
+}
+
+/**
+One turn of the main loop: dispatches what has arrived, ticks once `app.wake` has passed, else waits for the
+compositor until then. While the model is held, events tick at once, so a press is not left waiting for an idle frame.
+*/
+fn dispatch(queue: &mut EventQueue<App>, app: &mut App) -> Result<(), String> {
+    let qh = queue.handle();
+    let events = queue.dispatch_pending(app).map_err(|e| e.to_string())?;
+    if let Some(wake) = app.wake
+        && (Instant::now() >= wake || (events > 0 && app.drag.is_some()))
+    {
+        app.tick(&qh);
+    }
+    match queue.flush() {
+        Err(WaylandError::Io(e)) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+        r => r.map_err(|e| e.to_string())?,
+    }
+    // Events already queued: dispatch them first.
+    let Some(guard) = queue.prepare_read() else { return Ok(()) };
+    let timeout = app.wake.map_or(-1, |w| {
+        let ns = w.saturating_duration_since(Instant::now()).as_nanos();
+        ns.div_ceil(1_000_000).min(i32::MAX as u128) as i32 // ms, rounded up so it never wakes early
+    });
+    let mut fd = libc::pollfd { fd: guard.connection_fd().as_raw_fd(), events: libc::POLLIN, revents: 0 };
+    // SAFETY: one valid `pollfd`, borrowed for the call.
+    let ready = unsafe { libc::poll(&mut fd, 1, timeout) };
+    if ready > 0 {
+        match guard.read() {
+            Err(WaylandError::Io(e)) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+            r => _ = r.map_err(|e| e.to_string())?,
+        }
+    }
+    Ok(())
 }
 
 /// The given path, else `settings.toml`'s, else the installed default, else the copy in the source tree for development.

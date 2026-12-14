@@ -9,16 +9,24 @@ use crate::{motion::physics::MAX_STEPS, render::SAMPLES, shell::app::IDLE_FRAME}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Settings {
-    pub model: Option<PathBuf>, // `[model] path`, relative to the config directory
-    pub msaa: u32,              // samples: 1, 2, 4 or 8
-    pub idle_frame: Duration,   // from `idle_fps`
-    pub max_texture: u32,       // px, largest side; 0 keeps full size
+    pub model: Option<PathBuf>,      // `[model] path`, relative to the config directory
+    pub msaa: u32,                   // samples: 1, 2, 4 or 8
+    pub idle_frame: Duration,        // from `idle_fps`
+    pub min_frame: Option<Duration>, // from `max_fps`; `None` (0, the default): every frame callback
+    pub max_texture: u32,            // px, largest side; 0 keeps full size
     pub physics_max_steps: u32,
 }
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { model: None, msaa: SAMPLES, idle_frame: IDLE_FRAME, max_texture: 0, physics_max_steps: MAX_STEPS }
+        Settings {
+            model: None,
+            msaa: SAMPLES,
+            idle_frame: IDLE_FRAME,
+            min_frame: None,
+            max_texture: 0,
+            physics_max_steps: MAX_STEPS,
+        }
     }
 }
 
@@ -72,6 +80,9 @@ impl Settings {
                 "performance.idle_fps" => int
                     .filter(|n| (1..=1000).contains(n))
                     .map(|n| s.idle_frame = Duration::from_secs_f64(1.0 / n as f64)),
+                "performance.max_fps" => int.filter(|&n| n <= 1000).map(|n| {
+                    s.min_frame = (n > 0).then(|| Duration::from_secs_f64(1.0 / n as f64));
+                }),
                 "performance.max_texture" => int.map(|n| s.max_texture = n),
                 "performance.physics_max_steps" => int.filter(|&n| n >= 1).map(|n| s.physics_max_steps = n),
                 _ => {
@@ -100,6 +111,7 @@ mod tests {
             [performance]
             msaa = 1
             idle_fps = 15
+            max_fps = 30
             max_texture = big
             physics_max_steps = 0
             colour = 3
@@ -109,9 +121,13 @@ mod tests {
             model: Some("/cfg/a#b.vrm".into()),
             msaa: 1,
             idle_frame: Duration::from_secs_f64(1.0 / 15.0),
+            min_frame: Some(Duration::from_secs_f64(1.0 / 30.0)),
             ..Settings::default()
         };
         assert_eq!(s, want);
+        let parse = |t| Settings::parse(t, Path::new("/cfg")).min_frame;
+        assert_eq!(parse("[performance]\nmax_fps = 0"), None);
+        assert_eq!(parse("[performance]\nmax_fps = 1001"), None);
         assert_eq!(Settings::parse("", Path::new("/cfg")), Settings::default());
         let absolute = Settings::parse("[model]\npath = \"/models/b.vrm\"", Path::new("/cfg"));
         assert_eq!(absolute.model, Some("/models/b.vrm".into()));

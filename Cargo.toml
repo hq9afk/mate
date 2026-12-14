@@ -21,3 +21,7 @@ wgpu = "31.0.1"
 
 [dev-dependencies]
 naga = { version = "31.0.1", features = ["wgsl-in"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
