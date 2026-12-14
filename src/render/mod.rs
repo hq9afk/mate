@@ -7,9 +7,10 @@ use wgpu::util::DeviceExt;
 use crate::{
     avatar::expression::MAX_ACTIVE,
     avatar::model::{AlphaMode, Image, Model},
+    shell::settings::Settings,
 };
 
-const SAMPLES: u32 = 4;
+pub const SAMPLES: u32 = 4; // MSAA; every GPU supports 1 and 4
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const VERTEX_STRIDE: u64 = 12 + 8 + 8 + 16; // `position`, `uv`, `joints`, `weights`
 const MORPH_UNIFORM: usize = 16 + 8 * MAX_ACTIVE; // count, active, pad, indices, weights
@@ -45,7 +46,7 @@ pub struct WaylandHandles {
 pub struct Target {
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
-    msaa_view: wgpu::TextureView,
+    msaa_view: Option<wgpu::TextureView>, // `None` at 1 sample
     depth_view: wgpu::TextureView,
 }
 
@@ -56,6 +57,7 @@ pub struct Renderer {
     queue: wgpu::Queue,
     format: wgpu::TextureFormat,
     alpha_mode: wgpu::CompositeAlphaMode,
+    samples: u32, // MSAA
     opaque_pipeline: wgpu::RenderPipeline,
     blend_pipeline: wgpu::RenderPipeline,
     joints: wgpu::Buffer,
@@ -67,12 +69,18 @@ pub struct Renderer {
 
 impl Renderer {
     /**
-    Sets up the GPU for `first` and uploads `model`, framed so the view-space box `min..max` fills a target.
+    Sets up the GPU for `first` and uploads `model`, framed so the view-space box `min..max` fills a target, with the
+    MSAA samples and texture cap of `settings`.
 
     # Safety
     See [`WaylandHandles`].
     */
-    pub unsafe fn new(first: WaylandHandles, model: &Model, min: Vec3, max: Vec3) -> (Renderer, Target) {
+    pub unsafe fn new(
+        first: WaylandHandles,
+        model: &Model,
+        (min, max): (Vec3, Vec3),
+        settings: &Settings,
+    ) -> (Renderer, Target) {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
         let surface = unsafe { create_surface(&instance, first) };
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
@@ -80,24 +88,47 @@ impl Renderer {
             ..Default::default()
         }))
         .expect("no GPU adapter can present to this Wayland surface");
-        let (device, queue) =
-            pollster::block_on(adapter.request_device(&Default::default())).expect("request GPU device");
 
         let caps = surface.get_capabilities(&adapter);
+        // Textures are sampled as sRGB, so the target must encode back to sRGB or colours come out dark.
+        let format = caps.formats.iter().copied().find(|f| f.remove_srgb_suffix() != *f).unwrap_or(caps.formats[0]);
+        // Counts other than 1 and 4 need the adapter's own format features.
+        let specific = wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES;
+        let supported = |n| {
+            [format, DEPTH_FORMAT]
+                .iter()
+                .all(|f| adapter.get_texture_format_features(*f).flags.sample_count_supported(n))
+        };
+        let samples = match settings.msaa {
+            1 | 4 => settings.msaa,
+            n if adapter.features().contains(specific) && supported(n) => n,
+            n => {
+                log::warn!("{n}x MSAA unsupported by this GPU, using {SAMPLES}x");
+                SAMPLES
+            }
+        };
+        let features = if matches!(samples, 1 | 4) { wgpu::Features::empty() } else { specific };
+        let (device, queue) = pollster::block_on(
+            adapter.request_device(&wgpu::DeviceDescriptor { required_features: features, ..Default::default() }),
+        )
+        .expect("request GPU device");
+
         let alpha_mode = if caps.alpha_modes.contains(&wgpu::CompositeAlphaMode::PreMultiplied) {
             wgpu::CompositeAlphaMode::PreMultiplied
         } else {
             log::warn!("PreMultiplied alpha unsupported, using {:?}; transparency may break", caps.alpha_modes[0]);
             caps.alpha_modes[0]
         };
-        // Textures are sampled as sRGB, so the target must encode back to sRGB or colours come out dark.
-        let format = caps.formats.iter().copied().find(|f| f.remove_srgb_suffix() != *f).unwrap_or(caps.formats[0]);
 
         let camera_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("camera"),
             entries: &[
                 layout_entry(0, wgpu::ShaderStages::VERTEX, buffer_binding(wgpu::BufferBindingType::Uniform)),
-                layout_entry(1, wgpu::ShaderStages::VERTEX, buffer_binding(wgpu::BufferBindingType::Storage { read_only: true })),
+                layout_entry(
+                    1,
+                    wgpu::ShaderStages::VERTEX,
+                    buffer_binding(wgpu::BufferBindingType::Storage { read_only: true }),
+                ),
             ],
         });
         let material_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -113,14 +144,22 @@ impl Renderer {
                         multisampled: false,
                     },
                 ),
-                layout_entry(2, wgpu::ShaderStages::FRAGMENT, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)),
+                layout_entry(
+                    2,
+                    wgpu::ShaderStages::FRAGMENT,
+                    wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                ),
             ],
         });
         let morph_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("morphs"),
             entries: &[
                 layout_entry(0, wgpu::ShaderStages::VERTEX, buffer_binding(wgpu::BufferBindingType::Uniform)),
-                layout_entry(1, wgpu::ShaderStages::VERTEX, buffer_binding(wgpu::BufferBindingType::Storage { read_only: true })),
+                layout_entry(
+                    1,
+                    wgpu::ShaderStages::VERTEX,
+                    buffer_binding(wgpu::BufferBindingType::Storage { read_only: true }),
+                ),
             ],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -151,7 +190,7 @@ impl Renderer {
                     stencil: Default::default(),
                     bias: Default::default(),
                 }),
-                multisample: wgpu::MultisampleState { count: SAMPLES, ..Default::default() },
+                multisample: wgpu::MultisampleState { count: samples, ..Default::default() },
                 fragment: Some(wgpu::FragmentState {
                     module: &shader,
                     entry_point: Some("fs_main"),
@@ -198,8 +237,12 @@ impl Renderer {
             ..Default::default()
         });
         let white = Image { width: 1, height: 1, pixels: vec![255; 4] };
-        let views: Vec<wgpu::TextureView> =
-            model.images.iter().chain([&white]).map(|img| upload_texture(&device, &queue, img)).collect();
+        let views: Vec<wgpu::TextureView> = model
+            .images
+            .iter()
+            .chain([&white])
+            .map(|img| upload_texture(&device, &queue, img, settings.max_texture))
+            .collect();
         let white_view = views.last().unwrap();
 
         let meshes = model
@@ -218,7 +261,8 @@ impl Renderer {
                     })
                     .collect();
                 // Deltas at `target × vertex count + vertex`; a mesh without targets binds a placeholder.
-                let mut deltas: Vec<u8> = mesh.targets.iter().flatten().flat_map(|d| f32_bytes(&d.to_array())).collect();
+                let mut deltas: Vec<u8> =
+                    mesh.targets.iter().flatten().flat_map(|d| f32_bytes(&d.to_array())).collect();
                 deltas.resize(deltas.len().max(16), 0);
                 let vertex_count = mesh.vertices.len() as u32;
                 let uniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -308,6 +352,7 @@ impl Renderer {
             queue,
             format,
             alpha_mode,
+            samples,
             opaque_pipeline,
             blend_pipeline,
             joints,
@@ -340,7 +385,7 @@ impl Renderer {
             view_formats: vec![],
             color_space: wgpu::SurfaceColorSpace::Auto,
         };
-        let (msaa_view, depth_view) = attachments(&self.device, &config);
+        let (msaa_view, depth_view) = attachments(&self.device, &config, self.samples);
         Target { surface, config, msaa_view, depth_view }
     }
 
@@ -349,7 +394,7 @@ impl Renderer {
         target.config.width = width.max(1);
         target.config.height = height.max(1);
         target.surface.configure(&self.device, &target.config);
-        (target.msaa_view, target.depth_view) = attachments(&self.device, &target.config);
+        (target.msaa_view, target.depth_view) = attachments(&self.device, &target.config, self.samples);
     }
 
     /// Frames the view-space box `min..max` to fill every target from the next draw on.
@@ -390,14 +435,19 @@ impl Renderer {
         let Some(frame) = self.frame(target) else { return };
         let view = frame.texture.create_view(&Default::default());
         let mut encoder = self.device.create_command_encoder(&Default::default());
+        // With MSAA, draw into the samples and resolve into the frame; without, straight into the frame.
+        let (draw_view, resolve_target, store) = match &target.msaa_view {
+            Some(msaa) => (msaa, Some(&view), wgpu::StoreOp::Discard),
+            None => (&view, None, wgpu::StoreOp::Store),
+        };
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("model"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &target.msaa_view,
+                    view: draw_view,
                     depth_slice: None,
-                    resolve_target: Some(&view),
-                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Discard },
+                    resolve_target,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store },
                 })],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: &target.depth_view,
@@ -436,7 +486,10 @@ impl Renderer {
                 view: &view,
                 depth_slice: None,
                 resolve_target: None,
-                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    store: wgpu::StoreOp::Store,
+                },
             })],
             ..Default::default()
         });
@@ -488,15 +541,19 @@ fn morph_uniform(vertex_count: u32, active: &[(usize, f32)]) -> Vec<u8> {
     b
 }
 
-/// Multisampled colour target and depth buffer matching the surface size.
-fn attachments(device: &wgpu::Device, config: &wgpu::SurfaceConfiguration) -> (wgpu::TextureView, wgpu::TextureView) {
+/// Multisampled colour target (none at 1 sample) and depth buffer matching the surface size.
+fn attachments(
+    device: &wgpu::Device,
+    config: &wgpu::SurfaceConfiguration,
+    samples: u32,
+) -> (Option<wgpu::TextureView>, wgpu::TextureView) {
     let make = |format, label| {
         device
             .create_texture(&wgpu::TextureDescriptor {
                 label: Some(label),
                 size: wgpu::Extent3d { width: config.width, height: config.height, depth_or_array_layers: 1 },
                 mip_level_count: 1,
-                sample_count: SAMPLES,
+                sample_count: samples,
                 dimension: wgpu::TextureDimension::D2,
                 format,
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
@@ -505,28 +562,41 @@ fn attachments(device: &wgpu::Device, config: &wgpu::SurfaceConfiguration) -> (w
             })
             .create_view(&Default::default())
     };
-    (make(config.format, "msaa"), make(DEPTH_FORMAT, "depth"))
+    ((samples > 1).then(|| make(config.format, "msaa")), make(DEPTH_FORMAT, "depth"))
 }
 
 #[cfg(test)]
 mod tests {
     #[test]
     fn shader_validates() {
-        let module = naga::front::wgsl::parse_str(include_str!("shader.wgsl")).unwrap_or_else(|e| panic!("{}", e.emit_to_string(include_str!("shader.wgsl"))));
+        let module = naga::front::wgsl::parse_str(include_str!("shader.wgsl"))
+            .unwrap_or_else(|e| panic!("{}", e.emit_to_string(include_str!("shader.wgsl"))));
         naga::valid::Validator::new(Default::default(), naga::valid::Capabilities::empty())
             .validate(&module)
             .unwrap_or_else(|e| panic!("{}", e.emit_to_string(include_str!("shader.wgsl"))));
     }
 }
 
-/// Uploads an sRGB texture with a full mip chain, so the model doesn't shimmer when drawn far smaller than its textures.
-fn upload_texture(device: &wgpu::Device, queue: &wgpu::Queue, img: &Image) -> wgpu::TextureView {
+/**
+Uploads an sRGB texture with a full mip chain, so the model doesn't shimmer when drawn far smaller than its textures.
+Levels with a side over `max` (0: none) are left out, which halves the texture until it fits.
+*/
+fn upload_texture(device: &wgpu::Device, queue: &wgpu::Queue, img: &Image, max: u32) -> wgpu::TextureView {
     // Box filter in sRGB space on the CPU; a GPU blit would load faster.
     let (mut w, mut h) = (img.width, img.height);
     let mut level = img.pixels.clone();
-    let mut data = level.clone();
-    let mut levels = 1;
-    while w > 1 || h > 1 {
+    let mut data = Vec::new();
+    let mut levels = 0;
+    let mut size = None; // largest kept level
+    loop {
+        if max == 0 || w.max(h) <= max {
+            size.get_or_insert((w, h));
+            data.extend_from_slice(&level);
+            levels += 1;
+        }
+        if w == 1 && h == 1 {
+            break;
+        }
         let (nw, nh) = ((w / 2).max(1), (h / 2).max(1));
         let mut next = vec![0u8; (nw * nh * 4) as usize];
         for y in 0..nh {
@@ -540,16 +610,15 @@ fn upload_texture(device: &wgpu::Device, queue: &wgpu::Queue, img: &Image) -> wg
                 }
             }
         }
-        data.extend_from_slice(&next);
         (w, h, level) = (nw, nh, next);
-        levels += 1;
     }
+    let (width, height) = size.expect("1x1 always fits");
     device
         .create_texture_with_data(
             queue,
             &wgpu::TextureDescriptor {
                 label: Some("base colour"),
-                size: wgpu::Extent3d { width: img.width, height: img.height, depth_or_array_layers: 1 },
+                size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
                 mip_level_count: levels,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,

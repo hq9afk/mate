@@ -36,7 +36,7 @@ use crate::{
 };
 
 const LOOK_DISTANCE: f32 = 0.6; // m before the head; smaller turns more
-const IDLE_FRAME: Duration = Duration::from_millis(33); // 30 fps when idle
+pub const IDLE_FRAME: Duration = Duration::from_millis(33); // 30 fps when idle
 const CURSOR_IDLE: Duration = Duration::from_secs(5); // still this long: stop looking at it
 
 pub const SNAP_HOLD: Duration = Duration::from_secs(1); // held this long to attach
@@ -67,7 +67,7 @@ pub struct PetSurface {
     pub target: Target, // on `surface`; drops first
     pub surface: LayerSurface,
     pub output: WlOutput,
-    pub area: Rect, // output's global rect
+    pub area: Rect,         // output's global rect
     pub origin: (f64, f64), // global top-left
     pub scale: i32,
     pub configured: bool,
@@ -84,15 +84,15 @@ pub struct App {
     pub display: NonNull<c_void>,
     pub pointer: Option<WlPointer>,
 
-    pub pet: Option<PetSurface>, // `None` until outputs are known
+    pub pet: Option<PetSurface>,  // `None` until outputs are known
     pub grab: Option<PetSurface>, // holds the grab across outputs
     pub renderer: Renderer,
 
-    pub size: (f64, f64), // px
-    pub frame: (Vec3, Vec3), // view box on the surface
+    pub size: (f64, f64),                    // px
+    pub frame: (Vec3, Vec3),                 // view box on the surface
     pub pending_frame: Option<(Vec3, Vec3)>, // after the requested resize
-    pub ppm: f64, // px/m: `base_ppm * zoom`
-    pub base_ppm: f64, // at zoom 1
+    pub ppm: f64,                            // px/m: `base_ppm * zoom`
+    pub base_ppm: f64,                       // at zoom 1
     pub zoom: f64,
     pub shown_ppm: f64, // current frame's `ppm`
     pub stances: Stances,
@@ -105,14 +105,15 @@ pub struct App {
 
     pub drag: Option<Drag>,
     pub attached: Option<(f64, f64)>, // on a bottom edge; pointer where the model attached
-    pub carry: (f64, f64), // sub-pixel rest of `origin`
+    pub carry: (f64, f64),            // sub-pixel rest of `origin`
     pub unsnapped: Option<Instant>,
-    pub motion: (f64, f64), // px since last frame, for sway
+    pub motion: (f64, f64),                // px since last frame, for sway
     pub pointer_local: Option<(f64, f64)>, // look target without Hyprland
-    pub last_cursor: Option<(f64, f64)>, // for `CURSOR_IDLE`
+    pub last_cursor: Option<(f64, f64)>,   // for `CURSOR_IDLE`
     pub cursor_moved: Instant,
     pub saved: Option<Saved>, // last written
 
+    pub idle_frame: Duration, // between frames when idle
     pub start: Instant,
     pub last_draw: Instant,
     pub last_update: Instant,
@@ -233,7 +234,7 @@ impl App {
         let surface = pet.surface.wl_surface();
         surface.frame(qh, FrameCallbackData(surface.clone()));
         pet.frame_pending = true;
-        if pet.drawn && !full_rate && now - self.last_draw < IDLE_FRAME {
+        if pet.drawn && !full_rate && now - self.last_draw < self.idle_frame {
             // Nothing worth a frame yet; just ask to be woken at the next one.
             pet.surface.commit();
             return;

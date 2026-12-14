@@ -5,10 +5,10 @@ use glam::{Quat, Vec2, Vec3};
 use crate::{
     avatar::expression::morph_weights,
     avatar::model::Model,
-    motion::physics::Physics,
-    desktop::geometry::Silhouette,
     avatar::skeleton::{Pose, Skeleton, skin_vertex, skin_vertices},
+    desktop::geometry::Silhouette,
     motion::clip::{Clip, Clips},
+    motion::physics::Physics,
     motion::stance::{ARM_LIMIT, Gait, LEAN_LIMIT, LEG_LIMIT, Stance, Sway, apply_lean, contact, cycle, stance_pose},
 };
 
@@ -39,7 +39,8 @@ pub fn base_pose(sk: &Skeleton) -> Pose {
     let rest = Pose::default();
     let mut pose = Pose::default();
     for side in ["left", "right"] {
-        let (Some(upper), Some(lower)) = (sk.bone(&format!("{side}UpperArm")), sk.bone(&format!("{side}LowerArm"))) else {
+        let (Some(upper), Some(lower)) = (sk.bone(&format!("{side}UpperArm")), sk.bone(&format!("{side}LowerArm")))
+        else {
             continue;
         };
         let along = (sk.position(&rest, lower) - sk.position(&rest, upper)).normalize();
@@ -101,7 +102,8 @@ fn sway_extremes(stance: Stance, moving: bool) -> Vec<(Vec2, Vec2)> {
 }
 
 // Phases bounding a walk; eighths, since on some legs the foot peaks between quarters.
-const CYCLE_EXTREMES: [f32; 8] = [0.0, 0.125 * TAU, 0.25 * TAU, 0.375 * TAU, 0.5 * TAU, 0.625 * TAU, 0.75 * TAU, 0.875 * TAU];
+const CYCLE_EXTREMES: [f32; 8] =
+    [0.0, 0.125 * TAU, 0.25 * TAU, 0.375 * TAU, 0.5 * TAU, 0.625 * TAU, 0.75 * TAU, 0.875 * TAU];
 
 /**
 Every pose the animator and physics can reach in `stance` at their limits: each animation extreme (and sway
@@ -181,8 +183,9 @@ pub fn visit_reach(
     for e in &model.expressions {
         let w = morph_weights(model.meshes.len(), [(e, 1.0)]);
         for (mesh, list) in model.meshes.iter().zip(&w).filter(|(_, l)| !l.is_empty()) {
-            let moved: Vec<usize> =
-                (0..mesh.vertices.len()).filter(|&i| list.iter().any(|&(t, _)| mesh.targets[t][i] != Vec3::ZERO)).collect();
+            let moved: Vec<usize> = (0..mesh.vertices.len())
+                .filter(|&i| list.iter().any(|&(t, _)| mesh.targets[t][i] != Vec3::ZERO))
+                .collect();
             for joints in &untilted {
                 visit(&moved.iter().map(|&i| skin_vertex(mesh, i, joints, list)).collect::<Vec<_>>());
             }
@@ -231,14 +234,14 @@ const EMPTY: (Vec3, Vec3) = (Vec3::MAX, Vec3::MIN);
 /// What every stance needs, indexed by `Stance::index`.
 pub struct Stances {
     pub poses: Vec<Pose>,
-    pub bases: Vec<Vec<Quat>>, // `Physics::rebase`
-    pub frames: Vec<(Vec3, Vec3)>, // view box of all reach
-    pub acting: (Vec3, Vec3), // `Stand` frame with idle actions
+    pub bases: Vec<Vec<Quat>>,                     // `Physics::rebase`
+    pub frames: Vec<(Vec3, Vec3)>,                 // view box of all reach
+    pub acting: (Vec3, Vec3),                      // `Stand` frame with idle actions
     pub outlines: Vec<(Silhouette, (Vec3, Vec3))>, // click outline at rest, its box
-    pub contacts: Vec<Vec3>, // `stance::contact`
-    pub waist: Vec3, // grab point, sway pivot
-    pub lifted_seat: Vec3, // decides sitting
-    pub lifted_feet: Vec3, // decides landing
+    pub contacts: Vec<Vec3>,                       // `stance::contact`
+    pub waist: Vec3,                               // grab point, sway pivot
+    pub lifted_seat: Vec3,                         // decides sitting
+    pub lifted_feet: Vec3,                         // decides landing
     pub gait: Gait,
     pub clips: Rc<Clips>,
 }
@@ -249,7 +252,14 @@ impl Stances {
     the model takes the dragging clip's pose if there is one, and seated the sit's; standing, its frame covers the
     idle actions too, whose soles this measures, and seated the sit, whose seat this measures.
     */
-    pub fn build(model: &Model, sk: &Skeleton, base: &Pose, physics: &Physics, mut clips: Clips, bands: usize) -> Stances {
+    pub fn build(
+        model: &Model,
+        sk: &Skeleton,
+        base: &Pose,
+        physics: &Physics,
+        mut clips: Clips,
+        bands: usize,
+    ) -> Stances {
         let mut poses: Vec<Pose> = Stance::ALL.iter().map(|&s| stance_pose(sk, base, s)).collect();
         if let Some(d) = &clips.dragging {
             poses[Stance::Lifted.index()] = d.sample(0.0);
@@ -336,7 +346,10 @@ impl Stances {
 
     /// The frame covering all of `stances`.
     pub fn frame(&self, stances: &[Stance]) -> (Vec3, Vec3) {
-        stances.iter().map(|s| self.frames[s.index()]).fold((Vec3::MAX, Vec3::MIN), |(lo, hi), (a, b)| (lo.min(a), hi.max(b)))
+        stances
+            .iter()
+            .map(|s| self.frames[s.index()])
+            .fold((Vec3::MAX, Vec3::MIN), |(lo, hi), (a, b)| (lo.min(a), hi.max(b)))
     }
 }
 
@@ -351,15 +364,15 @@ pub struct Animator {
     from_bases: Vec<Quat>,
     from_contact: Vec3,
     from_share: Vec3,
-    progress: f32, // 0 to 1
-    duration: f32, // s
+    progress: f32,        // 0 to 1
+    duration: f32,        // s
     covered: Vec<Stance>, // stances the frame must cover
-    cycling: Stance, // last cycling stance, easing out
-    phase: f32, // rad
+    cycling: Stance,      // last cycling stance, easing out
+    phase: f32,           // rad
     clips: Rc<Clips>,
-    clock: f32, // s of animation
+    clock: f32,        // s of animation
     lifted_since: f32, // drag loop start
-    sat_since: f32, // sit clip start
+    sat_since: f32,    // sit clip start
     action: Option<Action>,
     sway: Sway,
     head_position: Vec3,
@@ -563,7 +576,8 @@ impl Animator {
             let d = p - self.head_position;
             Vec2::new(d.x.atan2(d.z).to_degrees(), d.y.atan2(d.x.hypot(d.z)).to_degrees())
         });
-        self.head_target = total.clamp(Vec2::new(-HEAD_YAW_LIMIT, -HEAD_PITCH_LIMIT), Vec2::new(HEAD_YAW_LIMIT, HEAD_PITCH_LIMIT));
+        self.head_target =
+            total.clamp(Vec2::new(-HEAD_YAW_LIMIT, -HEAD_PITCH_LIMIT), Vec2::new(HEAD_YAW_LIMIT, HEAD_PITCH_LIMIT));
         self.eyes_target = (total - self.head_target).clamp(Vec2::splat(-EYE_LIMIT), Vec2::splat(EYE_LIMIT));
     }
 
@@ -626,7 +640,10 @@ impl Animator {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{desktop::behaviour::SETTLE, motion::clip::baked, motion::colliders, avatar::model::keqing, motion::physics::Physics, motion::stance::Side};
+    use crate::{
+        avatar::model::keqing, desktop::behaviour::SETTLE, motion::clip::baked, motion::colliders,
+        motion::physics::Physics, motion::stance::Side,
+    };
 
     fn setup() -> (Model, Skeleton, Physics, Stances) {
         setup_with(keqing())
@@ -837,7 +854,10 @@ mod tests {
             let (m, sk, physics, st) = setup_with(Model::load(std::path::Path::new(path)).unwrap());
             assert!(!physics.moving(), "{path}: physics still moving after the pre-roll");
             let clips = &st.clips;
-            assert!(clips.idles.len() == 18 && clips.dragging.is_some() && clips.sit.is_some(), "{path}: clips missing");
+            assert!(
+                clips.idles.len() == 18 && clips.dragging.is_some() && clips.sit.is_some(),
+                "{path}: clips missing"
+            );
             poses_inside_frames(&m, &sk, &physics, &st);
             clips_inside_frames(&m, &sk, &physics, &st);
         }
@@ -862,7 +882,19 @@ mod tests {
             ph.pre_roll(1.0, &sk.world(&a.pose(&sk, 0.0)));
             // Dragged fast before and during the change, so the sway is at work.
             let drag = Vec3::new(10.0 / 60.0, 0.0, 0.0);
-            run_inside(&m, &sk, &mut a, &mut ph, 0.0, 30, drag, 30, st.frame(&[from]), 0.0, &format!("{from:?} before"));
+            run_inside(
+                &m,
+                &sk,
+                &mut a,
+                &mut ph,
+                0.0,
+                30,
+                drag,
+                30,
+                st.frame(&[from]),
+                0.0,
+                &format!("{from:?} before"),
+            );
             let duration = if from == Stance::Sit || to == Stance::Sit { SETTLE } else { TRANSITION };
             a.set_stance(to, duration);
             // Blends between two stances sweep limbs along arcs, which can bulge a little towards the viewer.

@@ -7,7 +7,9 @@ use smithay_client_toolkit::{
     output::{OutputHandler, OutputState},
     shell::{
         WaylandSurface,
-        wlr_layer::{Anchor, KeyboardInteractivity, Layer, LayerShell, LayerShellHandler, LayerSurface, LayerSurfaceConfigure},
+        wlr_layer::{
+            Anchor, KeyboardInteractivity, Layer, LayerShell, LayerShellHandler, LayerSurface, LayerSurfaceConfigure,
+        },
     },
 };
 use wayland_client::{
@@ -16,10 +18,10 @@ use wayland_client::{
 };
 
 use crate::{
-    shell::app::{App, PetSurface},
     desktop::geometry::{Rect, area_at},
-    render::WaylandHandles,
     motion::stance::Stance,
+    render::WaylandHandles,
+    shell::app::{App, PetSurface},
 };
 
 /// Every output with its logical rectangle in global coordinates.
@@ -61,7 +63,13 @@ fn create_layer(
 
 impl App {
     /// Makes a pet surface on `output` with its top-left at global `origin`; it draws after its first configure.
-    pub fn new_pet(&self, qh: &QueueHandle<Self>, output: wl_output::WlOutput, area: Rect, origin: (f64, f64)) -> PetSurface {
+    pub fn new_pet(
+        &self,
+        qh: &QueueHandle<Self>,
+        output: wl_output::WlOutput,
+        area: Rect,
+        origin: (f64, f64),
+    ) -> PetSurface {
         let scale = self.output_state.info(&output).map_or(1, |i| i.scale_factor.max(1));
         // A resize in flight is applied by this surface's first configure, so it starts at that size.
         let size = self.pending_frame.map_or(self.size, |f| self.size_of(f));
@@ -72,7 +80,8 @@ impl App {
             for the whole program.
             */
             target: unsafe {
-                self.renderer.create_target(WaylandHandles { display: self.display, surface: surface_ptr(surface.wl_surface()) })
+                self.renderer
+                    .create_target(WaylandHandles { display: self.display, surface: surface_ptr(surface.wl_surface()) })
             },
             surface,
             output,
@@ -235,7 +244,13 @@ pub fn set_margin(pet: &mut PetSurface, origin: (f64, f64)) {
 }
 
 impl CompositorHandler for App {
-    fn scale_factor_changed(&mut self, _: &Connection, _: &QueueHandle<Self>, surface: &wl_surface::WlSurface, factor: i32) {
+    fn scale_factor_changed(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        surface: &wl_surface::WlSurface,
+        factor: i32,
+    ) {
         let Some(current) = self.which(surface) else { return };
         let pet = if current { self.pet.as_mut() } else { self.grab.as_mut() }.unwrap();
         if pet.scale == factor {
@@ -246,7 +261,14 @@ impl CompositorHandler for App {
         self.resize(current);
     }
 
-    fn transform_changed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: wl_output::Transform) {}
+    fn transform_changed(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_surface::WlSurface,
+        _: wl_output::Transform,
+    ) {
+    }
 
     fn frame(&mut self, _: &Connection, qh: &QueueHandle<Self>, surface: &wl_surface::WlSurface, _: u32) {
         if self.which(surface) == Some(true) {
@@ -255,9 +277,23 @@ impl CompositorHandler for App {
         }
     }
 
-    fn surface_enter(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: &wl_output::WlOutput) {}
+    fn surface_enter(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_surface::WlSurface,
+        _: &wl_output::WlOutput,
+    ) {
+    }
 
-    fn surface_leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: &wl_output::WlOutput) {}
+    fn surface_leave(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_surface::WlSurface,
+        _: &wl_output::WlOutput,
+    ) {
+    }
 }
 
 impl OutputHandler for App {
@@ -279,7 +315,14 @@ impl LayerShellHandler for App {
         }
     }
 
-    fn configure(&mut self, _: &Connection, qh: &QueueHandle<Self>, layer: &LayerSurface, _: LayerSurfaceConfigure, _: u32) {
+    fn configure(
+        &mut self,
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+        layer: &LayerSurface,
+        _: LayerSurfaceConfigure,
+        _: u32,
+    ) {
         if self.which(layer.wl_surface()) != Some(true) {
             return;
         }

@@ -13,11 +13,11 @@ use wayland_client::{
 use std::time::Instant;
 
 use crate::{
-    motion::animation::TRANSITION,
-    shell::app::{App, DRAG_LOCK, Drag, NOTCH, SIT_SNAP, SNAP, SNAP_HOLD, UNSNAP, UNSNAP_COOLDOWN, ZOOM_STEP},
     desktop::geometry::{Rect, area_at, lands, on_edge, outer, snap},
     desktop::hyprland,
+    motion::animation::TRANSITION,
     motion::stance::Stance,
+    shell::app::{App, DRAG_LOCK, Drag, NOTCH, SIT_SNAP, SNAP, SNAP_HOLD, UNSNAP, UNSNAP_COOLDOWN, ZOOM_STEP},
     shell::surface::output_areas,
 };
 
@@ -30,7 +30,13 @@ impl SeatHandler for App {
 
     fn new_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
 
-    fn new_capability(&mut self, _: &Connection, qh: &QueueHandle<Self>, seat: wl_seat::WlSeat, capability: Capability) {
+    fn new_capability(
+        &mut self,
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+        seat: wl_seat::WlSeat,
+        capability: Capability,
+    ) {
         if capability == Capability::Pointer && self.pointer.is_none() {
             match self.seat_state.get_pointer(qh, &seat) {
                 Ok(pointer) => self.pointer = Some(pointer),
@@ -51,7 +57,13 @@ impl SeatHandler for App {
 }
 
 impl PointerHandler for App {
-    fn pointer_frame(&mut self, _: &Connection, qh: &QueueHandle<Self>, _: &wl_pointer::WlPointer, events: &[PointerEvent]) {
+    fn pointer_frame(
+        &mut self,
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+        _: &wl_pointer::WlPointer,
+        events: &[PointerEvent],
+    ) {
         for event in events {
             let Some(current) = self.which(&event.surface) else { continue };
             let surface_origin = if current { &self.pet } else { &self.grab }.as_ref().map_or((0.0, 0.0), |p| p.origin);
@@ -118,7 +130,9 @@ impl PointerHandler for App {
                     }
                 }
                 // Scrolling up grows the model, as in Mate Engine; not while held.
-                PointerEventKind::Axis { vertical, .. } if current && self.drag.is_none() && vertical.absolute != 0.0 => {
+                PointerEventKind::Axis { vertical, .. }
+                    if current && self.drag.is_none() && vertical.absolute != 0.0 =>
+                {
                     self.set_zoom(self.zoom - vertical.absolute / NOTCH * ZOOM_STEP);
                 }
                 _ => {}
@@ -160,7 +174,8 @@ impl App {
         let origin = if self.attached.is_some() {
             // Settled seated, by its live contact (a sit clip's seat), else by the stance's.
             let settled = self.animator.stance() == Stance::Sit && self.animator.eased() >= 1.0;
-            let contact = self.px(if settled { self.animator.contact() } else { self.stances.contacts[Stance::Sit.index()] });
+            let contact =
+                self.px(if settled { self.animator.contact() } else { self.stances.contacts[Stance::Sit.index()] });
             on_edge(areas[i], contact, free)
         } else {
             free

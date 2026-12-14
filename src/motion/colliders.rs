@@ -7,7 +7,8 @@ use crate::{
     avatar::skeleton::{Pose, Skeleton, World, skin_vertices},
 };
 
-const SEGMENTS: [(&str, &str); 10] = [ // bone to child capsules
+const SEGMENTS: [(&str, &str); 10] = [
+    // bone to child capsules
     ("spine", "chest"),
     ("chest", "neck"),
     ("leftUpperArm", "leftLowerArm"),
@@ -152,7 +153,7 @@ pub fn build(model: &Model, sk: &Skeleton, base: &Pose) -> Vec<Collider> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{motion::animation::base_pose, avatar::model::keqing};
+    use crate::{avatar::model::keqing, motion::animation::base_pose};
 
     #[test]
     fn segments_closest() {
@@ -179,7 +180,11 @@ mod tests {
                 let p = rest.position(j.node);
                 for c in colliders.iter().filter(|c| Some(c.node) != ignore) {
                     let (a, b) = c.ends(&rest);
-                    assert!(p.distance(closest(a, b, p)) >= c.radius + j.radius - 1e-5, "joint {} inside {c:?}", j.node);
+                    assert!(
+                        p.distance(closest(a, b, p)) >= c.radius + j.radius - 1e-5,
+                        "joint {} inside {c:?}",
+                        j.node
+                    );
                 }
             }
         }

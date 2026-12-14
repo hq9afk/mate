@@ -8,7 +8,7 @@ use crate::{motion::stance::Stance, shell::daemon::state_path};
 pub struct Saved {
     pub output: String,
     pub waist: (f64, f64), // global px; on an edge, its coordinate
-    pub attached: bool, // on a bottom edge
+    pub attached: bool,    // on a bottom edge
     pub stance: Stance,
     pub zoom: f64, // `App::zoom`
 }

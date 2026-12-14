@@ -12,7 +12,8 @@ use std::{
 };
 
 use smithay_client_toolkit::{
-    compositor::CompositorState, output::OutputState, registry::RegistryState, seat::SeatState, shell::wlr_layer::LayerShell,
+    compositor::CompositorState, output::OutputState, registry::RegistryState, seat::SeatState,
+    shell::wlr_layer::LayerShell,
 };
 use wayland_client::{Connection, globals::registry_queue_init};
 
@@ -50,8 +51,10 @@ fn main() {
     if !shell::daemon::lock_instance() {
         fail("mate is already running");
     }
+    let settings = shell::settings::Settings::load();
     // Before the daemon leaves the working directory.
-    let path = std::path::absolute(model_path(args.pop())).unwrap_or_else(|e| fail(&format!("bad model path: {e}")));
+    let path = std::path::absolute(model_path(args.pop(), settings.model.clone()))
+        .unwrap_or_else(|e| fail(&format!("bad model path: {e}")));
     // Before any thread starts, so the fork is sound.
     if !debug {
         shell::daemon::daemonize();
@@ -67,6 +70,7 @@ fn main() {
         log::debug!("collider on node {}: radius {:.3} m, length {:.3} m", c.node, c.radius, c.a.distance(c.b));
     }
     let mut physics = Physics::new(&model, &skeleton, &base, colliders);
+    physics.max_steps = settings.physics_max_steps;
     // Start settled, so nothing jumps when the model first appears.
     physics.pre_roll(1.0, &skeleton.world(&base));
 
@@ -93,7 +97,11 @@ fn main() {
     let ppm = CHARACTER_HEIGHT / (stand_max.y - stand_min.y) as f64; // px/m, all stances
     let named = Stance::ALL.iter().map(|s| (format!("{s:?}"), stances.frames[s.index()]));
     for (name, (min, max)) in named.chain([("idle actions".to_string(), stances.acting)]) {
-        log::debug!("{name}: {:.0}x{:.0}", ((max.x - min.x) as f64 * ppm).ceil(), ((max.y - min.y) as f64 * ppm).ceil());
+        log::debug!(
+            "{name}: {:.0}x{:.0}",
+            ((max.x - min.x) as f64 * ppm).ceil(),
+            ((max.y - min.y) as f64 * ppm).ceil()
+        );
     }
     let seed = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64);
     let face = Face::new(model.expressions.clone(), model.meshes.len(), seed);
@@ -110,18 +118,24 @@ fn main() {
         registry_queue_init(&conn).unwrap_or_else(|e| fail(&format!("cannot read Wayland globals: {e}")));
     let qh = queue.handle();
     let compositor = CompositorState::bind(&globals, &qh).unwrap_or_else(|_| fail("wl_compositor is not available"));
-    let layer_shell = LayerShell::bind(&globals, &qh)
-        .unwrap_or_else(|_| fail("zwlr_layer_shell_v1 is not available; mate needs a wlroots-style compositor such as Hyprland"));
+    let layer_shell = LayerShell::bind(&globals, &qh).unwrap_or_else(|_| {
+        fail("zwlr_layer_shell_v1 is not available; mate needs a wlroots-style compositor such as Hyprland")
+    });
     let display = NonNull::new(conn.backend().display_ptr() as *mut c_void).expect("null wl_display");
 
     let probe = compositor.create_surface(&qh); // bare surface to pick the GPU
+
     /*
     SAFETY: `probe` outlives the target made from it (dropped on the next line), and the display lives until
     the end of `main`.
     */
     let renderer = unsafe {
-        let (renderer, target) =
-            Renderer::new(WaylandHandles { display, surface: surface::surface_ptr(&probe) }, &model, stand_min, stand_max);
+        let (renderer, target) = Renderer::new(
+            WaylandHandles { display, surface: surface::surface_ptr(&probe) },
+            &model,
+            (stand_min, stand_max),
+            &settings,
+        );
         drop(target);
         renderer
     };
@@ -163,6 +177,7 @@ fn main() {
         last_cursor: None,
         cursor_moved: now,
         saved: None,
+        idle_frame: settings.idle_frame,
         start: now,
         last_draw: now,
         last_update: now,
@@ -191,7 +206,9 @@ fn main() {
     app.renderer.set_frame(app.frame.0, app.frame.1);
     let soles = app.px(app.stances.contacts[Stance::Stand.index()]);
     let areas: Vec<_> = outputs.iter().map(|(_, a)| *a).collect();
-    let named = |s: &Saved| outputs.iter().position(|(o, _)| app.output_state.info(o).and_then(|i| i.name).as_deref() == Some(&s.output));
+    let named = |s: &Saved| {
+        outputs.iter().position(|(o, _)| app.output_state.info(o).and_then(|i| i.name).as_deref() == Some(&s.output))
+    };
     let (output, area, origin) = match saved.and_then(|s| named(&s).map(|i| (i, s))) {
         // Where the model was: the frame keeps the waist in place as it resizes; `follow_edge` puts it on its edge.
         Some((i, s)) => {
@@ -213,7 +230,12 @@ fn main() {
             (output, area, on_edge(area, soles, ((start + end) / 2.0 - soles.0, 0.0)))
         }
     };
-    log::info!("starting on {} at {:.0}, {:.0}", app.output_state.info(&output).and_then(|i| i.name).unwrap_or_default(), origin.0, origin.1);
+    log::info!(
+        "starting on {} at {:.0}, {:.0}",
+        app.output_state.info(&output).and_then(|i| i.name).unwrap_or_default(),
+        origin.0,
+        origin.1
+    );
     app.pet = Some(app.new_pet(&qh, output, area, origin));
 
     while !app.exit {
@@ -224,10 +246,10 @@ fn main() {
     log::info!("surface closed, exiting");
 }
 
-/// The given path, else the installed default, else the copy in the source tree for development.
-fn model_path(arg: Option<std::ffi::OsString>) -> PathBuf {
-    if let Some(arg) = arg {
-        return arg.into();
+/// The given path, else `settings.toml`'s, else the installed default, else the copy in the source tree for development.
+fn model_path(arg: Option<std::ffi::OsString>, configured: Option<PathBuf>) -> PathBuf {
+    if let Some(path) = arg.map(PathBuf::from).or(configured) {
+        return path;
     }
     let installed = Path::new("/usr/share/mate/keqing.vrm");
     if installed.exists() {

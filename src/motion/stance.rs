@@ -37,13 +37,8 @@ pub enum Stance {
 }
 
 impl Stance {
-    pub const ALL: [Stance; 5] = [
-        Stance::Stand,
-        Stance::Lifted,
-        Stance::Sit,
-        Stance::Walk(Side::Left),
-        Stance::Walk(Side::Right),
-    ];
+    pub const ALL: [Stance; 5] =
+        [Stance::Stand, Stance::Lifted, Stance::Sit, Stance::Walk(Side::Left), Stance::Walk(Side::Right)];
 
     pub fn index(self) -> usize {
         Stance::ALL.iter().position(|&s| s == self).unwrap()
@@ -154,7 +149,8 @@ pub fn contact(model: &Model, sk: &Skeleton, pose: &Pose, stance: Stance) -> Vec
         return sk.bone("spine").map_or(Vec3::ZERO, |s| sk.position(pose, s));
     }
     let points = skin_vertices(model, &sk.joint_matrices(pose), None);
-    let owners = model.meshes.iter().flat_map(|m| { // most weighted node per vertex
+    let owners = model.meshes.iter().flat_map(|m| {
+        // most weighted node per vertex
         m.vertices.iter().map(|v| {
             let k = (0..4).max_by(|&a, &b| v.weights[a].total_cmp(&v.weights[b])).unwrap();
             model.joints[v.joints[k] as usize].node
@@ -163,7 +159,8 @@ pub fn contact(model: &Model, sk: &Skeleton, pose: &Pose, stance: Stance) -> Vec
     let springs: HashSet<usize> = model.springs.iter().flat_map(|c| c.joints.iter().map(|j| j.node)).collect();
     let bones = |names: &[&str]| -> Vec<usize> { names.iter().filter_map(|n| sk.bone(n)).collect() };
     let seat = bones(&["hips", "leftUpperLeg", "rightUpperLeg"]);
-    let on_seat = |n: usize| { // hips, thighs, helpers; no skirt
+    let on_seat = |n: usize| {
+        // hips, thighs, helpers; no skirt
         let mut m = n;
         while !seat.contains(&m) {
             if springs.contains(&m) || sk.humanoid.values().any(|&b| b == m) {
@@ -177,7 +174,12 @@ pub fn contact(model: &Model, sk: &Skeleton, pose: &Pose, stance: Stance) -> Vec
         true
     };
     let pick = |keep: &dyn Fn(usize) -> bool, key: &dyn Fn(Vec3) -> f32| {
-        points.iter().zip(owners.clone()).filter(|&(_, n)| keep(n)).map(|(&p, _)| p).min_by(|a, b| key(*a).total_cmp(&key(*b)))
+        points
+            .iter()
+            .zip(owners.clone())
+            .filter(|&(_, n)| keep(n))
+            .map(|(&p, _)| p)
+            .min_by(|a, b| key(*a).total_cmp(&key(*b)))
     };
     let found = match stance {
         Stance::Stand | Stance::Walk(_) => pick(&|_| true, &|p| p.y),
@@ -190,9 +192,9 @@ pub fn contact(model: &Model, sk: &Skeleton, pose: &Pose, stance: Stance) -> Vec
 /// What the walking cycle needs from the rig, measured once.
 #[derive(Clone)]
 pub struct Gait {
-    leg: f32, // m, hip to soles
+    leg: f32,                  // m, hip to soles
     legs: Vec<(usize, usize)>, // (thigh, knee)
-    arms: Vec<usize>, // upper arms
+    arms: Vec<usize>,          // upper arms
 }
 
 impl Gait {
@@ -291,7 +293,8 @@ impl Sway {
             self.filtered += (per_frame - self.filtered) * (1.0 - (-FILTER_RATE * h).exp());
             // Moving right leans the top right and trails the legs left; moving down pitches the model back.
             let target = if active {
-                Vec2::new(-self.filtered.x * LEAN_PER_PX.x, self.filtered.y * LEAN_PER_PX.y).clamp(-LEAN_LIMIT, LEAN_LIMIT)
+                Vec2::new(-self.filtered.x * LEAN_PER_PX.x, self.filtered.y * LEAN_PER_PX.y)
+                    .clamp(-LEAN_LIMIT, LEAN_LIMIT)
             } else {
                 Vec2::ZERO
             };
@@ -322,7 +325,9 @@ impl Sway {
 /// Turns the body about `waist` by `lean` degrees (side, forward), and arms and legs by their share of `limbs`.
 pub fn apply_lean(sk: &Skeleton, pose: &mut Pose, waist: Vec3, lean: Vec2, limbs: Vec2) {
     let turn = |d: Vec2| Quat::from_rotation_z(d.x.to_radians()) * Quat::from_rotation_x(d.y.to_radians());
-    for (names, limit) in [(["leftUpperArm", "rightUpperArm"], ARM_LIMIT), (["leftUpperLeg", "rightUpperLeg"], LEG_LIMIT)] {
+    for (names, limit) in
+        [(["leftUpperArm", "rightUpperArm"], ARM_LIMIT), (["leftUpperLeg", "rightUpperLeg"], LEG_LIMIT)]
+    {
         let q = turn((limbs * LIMB_SHARE).clamp(-limit, limit));
         for n in names.iter().filter_map(|n| sk.bone(n)) {
             pose.rotate(n, q);
@@ -334,7 +339,7 @@ pub fn apply_lean(sk: &Skeleton, pose: &mut Pose, waist: Vec3, lean: Vec2, limbs
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{motion::animation::base_pose, avatar::model::keqing};
+    use crate::{avatar::model::keqing, motion::animation::base_pose};
 
     fn setup() -> (Model, Skeleton, Pose) {
         let m = keqing();
@@ -356,7 +361,8 @@ mod tests {
         let at = |pose: &Pose, b: &str| sk.position(pose, sk.bone(b).unwrap());
         let sit = stance_pose(&sk, &base, Stance::Sit);
         for s in ["left", "right"] {
-            let (hips, knee, foot) = (at(&sit, "hips"), at(&sit, &format!("{s}LowerLeg")), at(&sit, &format!("{s}Foot")));
+            let (hips, knee, foot) =
+                (at(&sit, "hips"), at(&sit, &format!("{s}LowerLeg")), at(&sit, &format!("{s}Foot")));
             assert!(knee.z > hips.z + 0.25, "{s} knee {knee} hips {hips}");
             assert!(foot.y < hips.y - 0.25, "{s} foot {foot} hips {hips}");
         }
@@ -385,7 +391,10 @@ mod tests {
             let w = sk.world(&p);
             let at = |n: &str| w.position(sk.bone(n).unwrap());
             for s in ["left", "right"] {
-                assert!(at(&format!("{s}Foot")).y < at(&format!("{s}LowerLeg")).y - 0.2, "{s} foot above knee at {phase}");
+                assert!(
+                    at(&format!("{s}Foot")).y < at(&format!("{s}LowerLeg")).y - 0.2,
+                    "{s} foot above knee at {phase}"
+                );
             }
             ahead.push((at("leftFoot") - at("rightFoot")).dot(forward));
         }
@@ -412,4 +421,3 @@ mod tests {
         assert!(!s.moving(), "{s:?}");
     }
 }
-

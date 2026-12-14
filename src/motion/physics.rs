@@ -1,14 +1,14 @@
 use glam::{Quat, Vec3};
 
 use crate::{
-    motion::colliders::{Collider, anchor_bone, closest, closest_between},
     avatar::model::Model,
     avatar::skeleton::{Pose, Skeleton, World, skin_vertices},
+    motion::colliders::{Collider, anchor_bone, closest, closest_between},
 };
 
 pub const CONE: f32 = 30.0; // ° max turn from base
 const STEP: f32 = 1.0 / 60.0;
-const MAX_STEPS: u32 = 6; // per frame; rest dropped
+pub const MAX_STEPS: u32 = 6; // per frame; rest dropped
 const TELEPORT: f32 = 0.3; // m jump that carries hair
 const VIRTUAL_TAIL: f32 = 0.07; // m past a VRM 0.x leaf
 const MOVING: f32 = 3e-3; // m per step; above idle skirt nudges
@@ -18,7 +18,16 @@ const REST_CLEARANCE: f32 = 0.005; // m from body at rest
 const FOLLOW: f32 = 0.8; // skirt share of thigh swing; knob
 const FOLLOW_RANGE: f32 = 0.15; // m past a thigh, fading
 const CARRIED_BY: [&str; 8] = // sleeves follow these
-    ["leftShoulder", "leftUpperArm", "leftLowerArm", "leftHand", "rightShoulder", "rightUpperArm", "rightLowerArm", "rightHand"];
+    [
+        "leftShoulder",
+        "leftUpperArm",
+        "leftLowerArm",
+        "leftHand",
+        "rightShoulder",
+        "rightUpperArm",
+        "rightLowerArm",
+        "rightHand",
+    ];
 
 #[derive(Debug, Clone, Copy)]
 enum Parent {
@@ -34,17 +43,17 @@ struct Joint {
     anchor: Option<usize>, // bone carrying `base`; arm chains
     parent: Option<Parent>,
     anchored: bool, // root: pulled to base direction
-    offset: Vec3, // from parent joint, parent's frame
-    axis: Vec3, // to tail, own frame
+    offset: Vec3,   // from parent joint, parent's frame
+    axis: Vec3,     // to tail, own frame
     length: f32,
-    reach: f32, // colliding length, ≥ `length`
+    reach: f32,          // colliding length, ≥ `length`
     rest_relative: Quat, // to parent, base pose
-    base: Quat, // base pose, relative to `anchor`
+    base: Quat,          // base pose, relative to `anchor`
     stiffness: f32,
     drag: f32,
     radius: f32,
     gravity: Vec3,
-    ignore: Vec<usize>, // colliders it starts inside
+    ignore: Vec<usize>,     // colliders it starts inside
     follow: Option<Follow>, // skirt: thighs turn its base
     tail: Vec3,
     prev_tail: Vec3,
@@ -110,10 +119,11 @@ pub struct Physics {
     joints: Vec<Joint>,
     colliders: Vec<Collider>,
     legs: Vec<Leg>,
-    time: f32, // unsimulated, < 1 step
-    pending: Vec3, // m moved since last step
-    moved: f32, // max tail move last step
-    cone: f32, // rad
+    time: f32,          // unsimulated, < 1 step
+    pending: Vec3,      // m moved since last step
+    moved: f32,         // max tail move last step
+    cone: f32,          // rad
+    pub max_steps: u32, // per frame; rest dropped
 }
 
 impl Physics {
@@ -133,19 +143,24 @@ impl Physics {
             });
             for (i, j) in chain.joints.iter().enumerate() {
                 let parent_node = sk.parent(j.node);
-                let parent = parent_node.map(|p| joints.iter().position(|x| x.node == p).map_or(Parent::Node(p), Parent::Joint));
+                let parent =
+                    parent_node.map(|p| joints.iter().position(|x| x.node == p).map_or(Parent::Node(p), Parent::Joint));
                 let tail_in = |w: &World| {
                     let p = w.position(j.node);
                     match chain.joints.get(i + 1) {
                         Some(next) => w.position(next.node),
-                        None => p + parent_node.map_or(Vec3::NEG_Y, |q| (p - w.position(q)).normalize_or(Vec3::NEG_Y)) * VIRTUAL_TAIL,
+                        None => {
+                            p + parent_node.map_or(Vec3::NEG_Y, |q| (p - w.position(q)).normalize_or(Vec3::NEG_Y))
+                                * VIRTUAL_TAIL
+                        }
                     }
                 };
                 let (p, tail, t_tail) = (bw.position(j.node), tail_in(&bw), tail_in(&t_pose));
                 let ignore = (0..colliders.len())
                     .filter(|&c| {
                         let (a, b) = t_ends[c];
-                        Some(colliders[c].node) == anchor || t_tail.distance(closest(a, b, t_tail)) < colliders[c].radius + j.radius
+                        Some(colliders[c].node) == anchor
+                            || t_tail.distance(closest(a, b, t_tail)) < colliders[c].radius + j.radius
                     })
                     .collect::<Vec<usize>>();
                 let embedded = ignore.iter().any(|&c| Some(colliders[c].node) != anchor);
@@ -182,10 +197,24 @@ impl Physics {
             .filter_map(|(h, k)| {
                 let (hip, knee) = (sk.bone(h)?, sk.bone(k)?);
                 let radius = colliders.iter().find(|c| c.node == hip).map_or(0.0, |c| c.radius);
-                Some(Leg { hip, knee, base_dir: (bw.position(knee) - bw.position(hip)).normalize_or(Vec3::NEG_Y), radius })
+                Some(Leg {
+                    hip,
+                    knee,
+                    base_dir: (bw.position(knee) - bw.position(hip)).normalize_or(Vec3::NEG_Y),
+                    radius,
+                })
             })
             .collect();
-        Physics { joints, colliders, legs, time: 0.0, pending: Vec3::ZERO, moved: 0.0, cone: CONE.to_radians() }
+        Physics {
+            joints,
+            colliders,
+            legs,
+            time: 0.0,
+            pending: Vec3::ZERO,
+            moved: 0.0,
+            cone: CONE.to_radians(),
+            max_steps: MAX_STEPS,
+        }
     }
 
     /// Every joint's `Joint::base`.
@@ -230,8 +259,8 @@ impl Physics {
         }
         self.time += dt;
         let due = (self.time / STEP) as u32;
-        let n = due.min(MAX_STEPS);
-        self.time = if due > MAX_STEPS { 0.0 } else { self.time - n as f32 * STEP };
+        let n = due.min(self.max_steps);
+        self.time = if due > self.max_steps { 0.0 } else { self.time - n as f32 * STEP };
         if n == 0 {
             return;
         }
@@ -399,7 +428,14 @@ fn overlap(position: Vec3, tail: Vec3, r: f32, a: Vec3, b: Vec3) -> Option<(Vec3
 }
 
 /// Deepest `overlap` of segment `position..tail` with the colliders it doesn't `ignore`.
-fn sink(colliders: &[Collider], ends: &[(Vec3, Vec3)], ignore: &[usize], radius: f32, position: Vec3, tail: Vec3) -> f32 {
+fn sink(
+    colliders: &[Collider],
+    ends: &[(Vec3, Vec3)],
+    ignore: &[usize],
+    radius: f32,
+    position: Vec3,
+    tail: Vec3,
+) -> f32 {
     colliders
         .iter()
         .zip(ends)
@@ -413,7 +449,7 @@ fn sink(colliders: &[Collider], ends: &[(Vec3, Vec3)], ignore: &[usize], radius:
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{motion::animation::base_pose, motion::colliders, avatar::model::keqing};
+    use crate::{avatar::model::keqing, motion::animation::base_pose, motion::colliders};
 
     const SINK: f32 = 0.01; // max sink; 2 passes may not clear
 
@@ -433,14 +469,18 @@ mod tests {
     /// Deepest `sink` of any joint, in metres.
     fn sinking(ph: &Physics, world: &World) -> f32 {
         let ends: Vec<_> = ph.colliders.iter().map(|c| c.ends(world)).collect();
-        ph.joints.iter().map(|j| sink(&ph.colliders, &ends, &j.ignore, j.radius, j.position, j.far(j.position, j.tail))).fold(0.0, f32::max)
+        ph.joints
+            .iter()
+            .map(|j| sink(&ph.colliders, &ends, &j.ignore, j.radius, j.position, j.far(j.position, j.tail)))
+            .fold(0.0, f32::max)
     }
 
     /// Every joint within `CONE`, unless touching a collider.
     fn assert_in_cones(ph: &Physics, world: &World) {
         let ends: Vec<_> = ph.colliders.iter().map(|c| c.ends(world)).collect();
         for j in &ph.joints {
-            let angle = (j.base_in(world, &ph.legs) * j.axis).angle_between((j.tail - j.position) / j.length).to_degrees();
+            let angle =
+                (j.base_in(world, &ph.legs) * j.axis).angle_between((j.tail - j.position) / j.length).to_degrees();
             let touching = ph.colliders.iter().zip(&ends).enumerate().any(|(ci, (c, &(a, b)))| {
                 !j.ignore.contains(&ci) && {
                     let (s, q) = closest_between(j.position, j.tail, a, b);
@@ -454,7 +494,8 @@ mod tests {
     #[test]
     fn idle_sway_is_not_moving() {
         let (m, sk, base, mut ph) = setup();
-        let stances = crate::motion::animation::Stances::build(&m, &sk, &base, &ph, crate::motion::clip::baked(&sk), 64);
+        let stances =
+            crate::motion::animation::Stances::build(&m, &sk, &base, &ph, crate::motion::clip::baked(&sk), 64);
         let a = crate::motion::animation::Animator::new(&sk, &stances, crate::motion::stance::Stance::Stand);
         // Ten seconds of breathing and sway at 60 frames per second: the hair sways, but idle frames suffice.
         for f in 0..600 {
@@ -477,20 +518,32 @@ mod tests {
     impl SkirtProbe {
         fn new(m: &Model, sk: &Skeleton, base: &Pose) -> SkirtProbe {
             let hips = sk.bone("hips").unwrap();
-            let skirt_nodes: Vec<usize> =
-                m.springs.iter().filter(|c| anchor_bone(sk, c.joints[0].node) == Some(hips)).flat_map(|c| c.joints.iter().map(|j| j.node)).collect();
+            let skirt_nodes: Vec<usize> = m
+                .springs
+                .iter()
+                .filter(|c| anchor_bone(sk, c.joints[0].node) == Some(hips))
+                .flat_map(|c| c.joints.iter().map(|j| j.node))
+                .collect();
             let springs: Vec<usize> = m.springs.iter().flat_map(|c| c.joints.iter().map(|j| j.node)).collect();
             let dominant: Vec<usize> = m
                 .meshes
                 .iter()
                 .flat_map(|mesh| &mesh.vertices)
-                .map(|v| m.joints[v.joints[(0..4).max_by(|&a, &b| v.weights[a].total_cmp(&v.weights[b])).unwrap()] as usize].node)
+                .map(|v| {
+                    m.joints[v.joints[(0..4).max_by(|&a, &b| v.weights[a].total_cmp(&v.weights[b])).unwrap()] as usize]
+                        .node
+                })
                 .collect();
             let skirt = (0..dominant.len()).filter(|&i| skirt_nodes.contains(&dominant[i])).collect();
             let world = sk.world(base);
             let points = crate::avatar::skeleton::skin_vertices(m, &sk.joint_matrices(base), None);
             let mut legs = Vec::new();
-            for (from, to) in [("leftUpperLeg", "leftLowerLeg"), ("leftLowerLeg", "leftFoot"), ("rightUpperLeg", "rightLowerLeg"), ("rightLowerLeg", "rightFoot")] {
+            for (from, to) in [
+                ("leftUpperLeg", "leftLowerLeg"),
+                ("leftLowerLeg", "leftFoot"),
+                ("rightUpperLeg", "rightLowerLeg"),
+                ("rightLowerLeg", "rightFoot"),
+            ] {
                 let (f, t) = (sk.bone(from).unwrap(), sk.bone(to).unwrap());
                 let (a, b) = (world.position(f), world.position(t));
                 let owned = |mut n: usize| loop {
@@ -508,7 +561,10 @@ mod tests {
                         None => return false,
                     }
                 };
-                let mut d: Vec<f32> = (0..points.len()).filter(|&i| owned(dominant[i])).map(|i| points[i].distance(closest(a, b, points[i]))).collect();
+                let mut d: Vec<f32> = (0..points.len())
+                    .filter(|&i| owned(dominant[i]))
+                    .map(|i| points[i].distance(closest(a, b, points[i])))
+                    .collect();
                 d.sort_by(f32::total_cmp);
                 legs.push((f, world.rotations[f].inverse() * (b - a), d[(d.len() - 1) * 9 / 10]));
             }
@@ -542,10 +598,17 @@ mod tests {
 
     #[test]
     fn skirt_mesh_stays_outside_legs() {
-        use crate::motion::{animation::{Animator, Stances}, stance::{Side, Stance}};
+        use crate::motion::{
+            animation::{Animator, Stances},
+            stance::{Side, Stance},
+        };
         let (m, sk, base, ph0) = setup();
         let probe = SkirtProbe::new(&m, &sk, &base);
-        println!("skirt vertices {}, leg radii {:?}", probe.skirt.len(), probe.legs.iter().map(|l| l.2).collect::<Vec<_>>());
+        println!(
+            "skirt vertices {}, leg radii {:?}",
+            probe.skirt.len(),
+            probe.legs.iter().map(|l| l.2).collect::<Vec<_>>()
+        );
         let clips = crate::motion::clip::baked(&sk);
         let mut report = Vec::new();
         for clip in clips.idles.iter().chain(&clips.dragging).chain(&clips.sit) {

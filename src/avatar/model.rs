@@ -93,9 +93,9 @@ pub struct Model {
     pub meshes: Vec<Mesh>,
     pub images: Vec<Image>,
     pub nodes: Vec<Node>,
-    pub joints: Vec<Joint>, // all skins; vertex joints index here
+    pub joints: Vec<Joint>,               // all skins; vertex joints index here
     pub humanoid: HashMap<String, usize>, // bone name to node
-    pub springs: Vec<SpringChain>, // hair, skirt, accessories
+    pub springs: Vec<SpringChain>,        // hair, skirt, accessories
     pub expressions: Vec<Expression>,
     pub vrm0: bool, // faces `-Z`, else `+Z`
 }
@@ -106,7 +106,11 @@ impl Model {
         Self::from_gltf(doc, buffers, images)
     }
 
-    fn from_gltf(doc: gltf::Document, buffers: Vec<gltf::buffer::Data>, images: Vec<gltf::image::Data>) -> Result<Model, String> {
+    fn from_gltf(
+        doc: gltf::Document,
+        buffers: Vec<gltf::buffer::Data>,
+        images: Vec<gltf::image::Data>,
+    ) -> Result<Model, String> {
         let vrm0 = doc.extension_value("VRM");
         let vrm1 = doc.extension_value("VRMC_vrm");
         if vrm0.is_none() && vrm1.is_none() {
@@ -131,7 +135,8 @@ impl Model {
         }
         let mut springs = match vrm0 {
             Some(v) => {
-                let children: Vec<Vec<usize>> = doc.nodes().map(|n| n.children().map(|c| c.index()).collect()).collect();
+                let children: Vec<Vec<usize>> =
+                    doc.nodes().map(|n| n.children().map(|c| c.index()).collect()).collect();
                 vrm0_springs(v, &children)
             }
             None => doc.extension_value("VRMC_springBone").map_or_else(Vec::new, vrm1_springs),
@@ -196,7 +201,9 @@ impl Model {
                 name,
                 binds: binds
                     .into_iter()
-                    .flat_map(|(m, target, weight)| mesh_map.get(&m).into_iter().flatten().map(move |&mesh| Bind { mesh, target, weight }))
+                    .flat_map(|(m, target, weight)| {
+                        mesh_map.get(&m).into_iter().flatten().map(move |&mesh| Bind { mesh, target, weight })
+                    })
                     .filter(|b| b.target < meshes[b.mesh].targets.len())
                     .collect(),
             })
@@ -222,7 +229,12 @@ fn humanoid(vrm: &serde_json::Value, vrm0: bool) -> HashMap<String, usize> {
     if vrm0 {
         arr(bones).filter_map(|b| Some((b["bone"].as_str()?.to_string(), b["node"].as_u64()? as usize))).collect()
     } else {
-        bones.as_object().into_iter().flatten().filter_map(|(name, b)| Some((name.clone(), b["node"].as_u64()? as usize))).collect()
+        bones
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter_map(|(name, b)| Some((name.clone(), b["node"].as_u64()? as usize)))
+            .collect()
     }
 }
 
@@ -245,7 +257,8 @@ fn vrm0_expressions(vrm: &serde_json::Value) -> RawExpressions {
         .collect()
 }
 
-const VRM1_NAMES: [(&str, &str); 11] = [ // VRM 1.0 to 0.x names
+const VRM1_NAMES: [(&str, &str); 11] = [
+    // VRM 1.0 to 0.x names
     ("happy", "joy"),
     ("sad", "sorrow"),
     ("relaxed", "fun"),
@@ -289,7 +302,11 @@ fn vrm0_springs(vrm: &serde_json::Value, children: &[Vec<usize>]) -> Vec<SpringC
     for g in arr(&vrm["secondaryAnimation"]["boneGroups"]) {
         let f = |k: &str, default: f64| g[k].as_f64().unwrap_or(default) as f32;
         let d = &g["gravityDir"];
-        let dir = Vec3::new(d["x"].as_f64().unwrap_or(0.0) as f32, d["y"].as_f64().unwrap_or(-1.0) as f32, d["z"].as_f64().unwrap_or(0.0) as f32);
+        let dir = Vec3::new(
+            d["x"].as_f64().unwrap_or(0.0) as f32,
+            d["y"].as_f64().unwrap_or(-1.0) as f32,
+            d["z"].as_f64().unwrap_or(0.0) as f32,
+        );
         // Gravity is read as view space, so its x and z signs may be off for sideways gravity.
         let joint = |node| SpringJoint {
             node,
@@ -298,7 +315,8 @@ fn vrm0_springs(vrm: &serde_json::Value, children: &[Vec<usize>]) -> Vec<SpringC
             radius: f("hitRadius", 0.02),
             gravity: dir * f("gravityPower", 0.0),
         };
-        let mut starts: Vec<usize> = arr(&g["bones"]).filter_map(|n| Some(n.as_u64()? as usize)).filter(|&n| n < children.len()).collect();
+        let mut starts: Vec<usize> =
+            arr(&g["bones"]).filter_map(|n| Some(n.as_u64()? as usize)).filter(|&n| n < children.len()).collect();
         let mut i = 0;
         while i < starts.len() {
             let mut node = starts[i];
@@ -342,14 +360,20 @@ fn vrm1_springs(spring: &serde_json::Value) -> Vec<SpringChain> {
 }
 
 /// One vertex set and the primitives drawn from it, read from the first primitive's accessors.
-fn load_mesh(prims: &[gltf::Primitive], buffers: &[gltf::buffer::Data], joint_offset: usize, skinned: bool) -> Result<Mesh, String> {
+fn load_mesh(
+    prims: &[gltf::Primitive],
+    buffers: &[gltf::buffer::Data],
+    joint_offset: usize,
+    skinned: bool,
+) -> Result<Mesh, String> {
     let reader = prims[0].reader(|b| Some(&buffers[b.index()]));
     let positions: Vec<[f32; 3]> = reader.read_positions().ok_or("primitive without positions")?.collect();
     let uvs: Vec<[f32; 2]> = reader.read_tex_coords(0).map(|t| t.into_f32().collect()).unwrap_or_default();
-    let (joints, weights): (Vec<[u16; 4]>, Vec<[f32; 4]>) = match (skinned, reader.read_joints(0), reader.read_weights(0)) {
-        (true, Some(j), Some(w)) => (j.into_u16().collect(), w.into_f32().collect()),
-        _ => (vec![[0; 4]; positions.len()], vec![[1.0, 0.0, 0.0, 0.0]; positions.len()]),
-    };
+    let (joints, weights): (Vec<[u16; 4]>, Vec<[f32; 4]>) =
+        match (skinned, reader.read_joints(0), reader.read_weights(0)) {
+            (true, Some(j), Some(w)) => (j.into_u16().collect(), w.into_f32().collect()),
+            _ => (vec![[0; 4]; positions.len()], vec![[1.0, 0.0, 0.0, 0.0]; positions.len()]),
+        };
     let vertices = positions
         .iter()
         .enumerate()
@@ -439,7 +463,8 @@ mod tests {
         assert_eq!(m.meshes.iter().map(|x| x.vertices.len()).sum::<usize>(), 17_098);
         let face = m.meshes.iter().position(|x| x.targets.len() == 60).expect("a mesh with 60 targets");
         assert!(m.meshes[face].targets.iter().all(|t| t.len() == m.meshes[face].vertices.len()));
-        let get = |name: &str| &m.expressions.iter().find(|e| e.name == name).unwrap_or_else(|| panic!("no {name}")).binds;
+        let get =
+            |name: &str| &m.expressions.iter().find(|e| e.name == name).unwrap_or_else(|| panic!("no {name}")).binds;
         assert_eq!(get("blink"), &[Bind { mesh: face, target: 21, weight: 1.0 }]);
         assert_eq!(get("Surprised").len(), 8);
         assert_eq!(get("joy").len(), 4);

@@ -16,10 +16,10 @@ pub struct Clip {
     pub name: String,
     fps: f32,
     pub length: f32,
-    nodes: Vec<usize>, // per baked bone
+    nodes: Vec<usize>,     // per baked bone
     turns: Vec<Vec<Quat>>, // per frame, bone; view space
-    hips: Vec<Vec3>, // per frame, from rest
-    lows: Vec<f32>, // per frame, contact height
+    hips: Vec<Vec3>,       // per frame, from rest
+    lows: Vec<f32>,        // per frame, contact height
 }
 
 /// A signed axis permutation from Unity's space to view space.
@@ -68,7 +68,11 @@ fn normalised(pts: &[Vec3]) -> (Vec<Vec3>, f32) {
 }
 
 fn floats(v: &Value) -> Result<Vec<f32>, String> {
-    v.as_array().ok_or("expected an array")?.iter().map(|x| x.as_f64().map(|f| f as f32).ok_or("expected a number".into())).collect()
+    v.as_array()
+        .ok_or("expected an array")?
+        .iter()
+        .map(|x| x.as_f64().map(|f| f as f32).ok_or("expected a number".into()))
+        .collect()
 }
 
 fn vec3(v: &Value) -> Result<Vec3, String> {
@@ -94,7 +98,8 @@ impl Clip {
         let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
         let json: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
         let field = |k: &str| json.get(k).ok_or(format!("no `{k}`"));
-        let bones: Vec<String> = list(field("bones")?, |b| b.as_str().map(String::from).ok_or("expected a name".into()))?;
+        let bones: Vec<String> =
+            list(field("bones")?, |b| b.as_str().map(String::from).ok_or("expected a name".into()))?;
         // `HumanBodyBones` names are VRM's humanoid names with a capital.
         let nodes: Vec<Option<usize>> = bones
             .iter()
@@ -169,7 +174,8 @@ impl Clip {
 
     /// Per frame, the lowest of `bones` less `drop`, how far the lowest of them sits above what meets the edge.
     fn measure(&mut self, sk: &Skeleton, bones: &[usize], drop: f32) {
-        self.lows = (0..self.frames()).map(|f| lowest(&sk.world(&self.sample(f as f32 / self.fps)), bones) - drop).collect();
+        self.lows =
+            (0..self.frames()).map(|f| lowest(&sk.world(&self.sample(f as f32 / self.fps)), bones) - drop).collect();
     }
 }
 
@@ -196,7 +202,10 @@ impl Clips {
             log::warn!("no clips in {}: no idle actions, and a still pose while dragged", dir.display());
             return clips;
         };
-        let mut paths: Vec<_> = entries.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.extension() == Some("json".as_ref())).collect();
+        let mut paths: Vec<_> = entries
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.extension() == Some("json".as_ref()))
+            .collect();
         paths.sort();
         for path in paths {
             match Clip::load(&path, sk) {
@@ -212,7 +221,8 @@ impl Clips {
 
     /// Measures the soles of every clip but the sit against the model's rest pose, whose soles are at `rest_soles`.
     pub fn measure_soles(&mut self, sk: &Skeleton, rest_soles: f32) {
-        let feet: Vec<usize> = ["leftFoot", "rightFoot", "leftToes", "rightToes"].iter().filter_map(|n| sk.bone(n)).collect();
+        let feet: Vec<usize> =
+            ["leftFoot", "rightFoot", "leftToes", "rightToes"].iter().filter_map(|n| sk.bone(n)).collect();
         let drop = lowest(&sk.world(&Pose::default()), &feet) - rest_soles;
         for c in self.idles.iter_mut().chain(&mut self.dragging) {
             c.measure(sk, &feet, drop);
@@ -267,7 +277,8 @@ mod tests {
         let drag = clips.dragging.as_ref().expect("the dragging clip");
         assert_eq!(drag.nodes.len(), 54);
         // Sampling wraps around: the end of the loop is its start.
-        let (a, b) = (sk.joint_matrices(&drag.sample(0.0)), sk.joint_matrices(&drag.sample(drag.frames() as f32 / drag.fps)));
+        let (a, b) =
+            (sk.joint_matrices(&drag.sample(0.0)), sk.joint_matrices(&drag.sample(drag.frames() as f32 / drag.fps)));
         assert!(a.iter().zip(&b).all(|(x, y)| x.abs_diff_eq(*y, 1e-5)));
     }
 
@@ -316,7 +327,8 @@ mod tests {
         let w = sk.world(&drag.sample(1.0));
         let at = |n: &str| w.position(sk.bone(n).unwrap());
         for s in ["left", "right"] {
-            let (upper, lower, hand) = (at(&format!("{s}UpperArm")), at(&format!("{s}LowerArm")), at(&format!("{s}Hand")));
+            let (upper, lower, hand) =
+                (at(&format!("{s}UpperArm")), at(&format!("{s}LowerArm")), at(&format!("{s}Hand")));
             let elbow = (lower - upper).angle_between(hand - lower).to_degrees();
             assert!(elbow < 25.0, "{s} elbow bent {elbow}°");
             let (knee, foot, toes) = (at(&format!("{s}LowerLeg")), at(&format!("{s}Foot")), at(&format!("{s}Toes")));

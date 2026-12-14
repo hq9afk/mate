@@ -132,7 +132,12 @@ impl Silhouette {
     pub fn rects(&self, target: Rect) -> impl Iterator<Item = Rect> + '_ {
         let band_h = target.h / self.bands.len() as f64;
         self.bands.iter().enumerate().filter_map(move |(i, band)| {
-            band.map(|(a, b)| Rect { x: target.x + a * target.w, y: target.y + i as f64 * band_h, w: (b - a) * target.w, h: band_h })
+            band.map(|(a, b)| Rect {
+                x: target.x + a * target.w,
+                y: target.y + i as f64 * band_h,
+                w: (b - a) * target.w,
+                h: band_h,
+            })
         })
     }
 }
@@ -195,7 +200,8 @@ mod tests {
         assert_eq!(area_at(&[], 0.0, 0.0), None);
     }
 
-    const LAYOUT: [Rect; 3] = [ // DP-3, DP-1 right, HDMI-A-1 below
+    const LAYOUT: [Rect; 3] = [
+        // DP-3, DP-1 right, HDMI-A-1 below
         Rect { x: -1600.0, y: -1440.0, w: 5120.0, h: 1440.0 },
         Rect { x: 3520.0, y: -1440.0, w: 2560.0, h: 682.0 },
         HDMI,

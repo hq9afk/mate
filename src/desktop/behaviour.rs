@@ -4,8 +4,8 @@ idles and plays idle actions. Seated, which only a drag does, it stays seated. T
 */
 
 use crate::{
-    motion::animation::{ACTION_FADE, TRANSITION},
     avatar::expression::random,
+    motion::animation::{ACTION_FADE, TRANSITION},
     motion::stance::{Side, Stance},
 };
 
@@ -40,7 +40,7 @@ pub struct Ctx {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Step {
     pub stance: Stance,
-    pub moved: f64, // px along the edge, signed
+    pub moved: f64,            // px along the edge, signed
     pub action: Option<usize>, // into `Clips::idles`; `None` fades out
 }
 
@@ -49,9 +49,9 @@ pub struct Behaviour {
     t: f32, // own clock; stops when paused
     paused: bool,
     rng: u64,
-    actions: usize, // idle action count
+    actions: usize,      // idle action count
     last: Option<usize>, // last played
-    pub ppm: f64, // = `App::ppm`
+    pub ppm: f64,        // = `App::ppm`
 }
 
 /// Walking towards `dir`.
@@ -80,11 +80,7 @@ impl Behaviour {
     Starts over from `stance`, which something else put the model in: sitting stays seated, anything else idles.
     */
     pub fn reset(&mut self, stance: Stance) {
-        self.state = if stance == Stance::Sit {
-            State::Sit
-        } else {
-            State::Idle(self.t + self.between(IDLE))
-        };
+        self.state = if stance == Stance::Sit { State::Sit } else { State::Idle(self.t + self.between(IDLE)) };
     }
 
     /// Whether the model is walking, which needs the full frame rate.

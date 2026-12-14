@@ -14,7 +14,7 @@ are relative: each one turns its bone, and everything below it, about the bone's
 pub struct Pose {
     rotations: HashMap<usize, Quat>,
     world: HashMap<usize, Quat>, // view-space overrides
-    pub root: Affine3A, // moves the whole body first
+    pub root: Affine3A,          // moves the whole body first
 }
 
 impl Pose {
@@ -35,7 +35,8 @@ impl Pose {
 
     /// Turns the whole body by `q` about the view-space point `pivot`, on top of any root motion.
     pub fn turn_about(&mut self, pivot: Vec3, q: Quat) {
-        self.root = Affine3A::from_translation(pivot) * Affine3A::from_quat(q) * Affine3A::from_translation(-pivot) * self.root;
+        self.root =
+            Affine3A::from_translation(pivot) * Affine3A::from_quat(q) * Affine3A::from_translation(-pivot) * self.root;
     }
 
     /**
@@ -71,7 +72,7 @@ impl World {
 
 pub struct Skeleton {
     nodes: Vec<Node>,
-    order: Vec<usize>, // parents first
+    order: Vec<usize>,              // parents first
     rest_world_rotation: Vec<Quat>, // model space
     joints: Vec<Joint>,
     facing: Quat, // model to view; half turn for VRM 0.x
@@ -170,7 +171,7 @@ pub fn skin_vertices(model: &Model, joints: &[Mat4], morphs: Option<&[Vec<(usize
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{motion::animation::base_pose, avatar::model::keqing};
+    use crate::{avatar::model::keqing, motion::animation::base_pose};
 
     fn bounds(points: &[Vec3]) -> (Vec3, Vec3) {
         points.iter().fold((Vec3::MAX, Vec3::MIN), |(lo, hi), &p| (lo.min(p), hi.max(p)))
@@ -215,7 +216,8 @@ mod tests {
             }
             false
         };
-        let hair = m.springs.iter().map(|c| c.joints[0].node).find(|&r| under_head(r)).expect("a spring root under the head");
+        let hair =
+            m.springs.iter().map(|c| c.joints[0].node).find(|&r| under_head(r)).expect("a spring root under the head");
         let mut pose = Pose::default();
         pose.rotate(head, Quat::from_rotation_y(45f32.to_radians()));
         let rest = sk.world(&Pose::default()).rotations[hair];
