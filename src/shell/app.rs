@@ -39,9 +39,9 @@ const LOOK_DISTANCE: f32 = 0.6; // m before the head; smaller turns more
 pub const IDLE_FRAME: Duration = Duration::from_millis(33); // 30 fps when idle
 const CURSOR_IDLE: Duration = Duration::from_secs(5); // still this long: stop looking at it
 
-pub const SNAP_HOLD: Duration = Duration::from_secs(1); // held this long to attach
+pub const SNAP_HOLD: Duration = Duration::from_millis(400); // held this long to attach
 pub const UNSNAP_COOLDOWN: Duration = Duration::from_millis(300); // before attaching again
-pub const SIT_SNAP: f64 = 20.0; // px from seat to edge to attach
+pub const SIT_SNAP: f64 = 40.0; // px from seat to edge to attach
 pub const UNSNAP: f64 = 50.0; // px pull to lift off
 pub const SNAP: f64 = 40.0; // px from feet to edge to land
 
