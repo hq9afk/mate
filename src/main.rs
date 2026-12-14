@@ -25,7 +25,7 @@ use desktop::{
     hyprland,
 };
 use motion::{
-    animation::{Animator, Stances, base_pose},
+    animation::{Animator, Stances, stand_pose},
     clip::Clips,
     colliders,
     physics::Physics,
@@ -65,7 +65,17 @@ fn main() {
     log::info!("loaded {} in {:.2?}", path.display(), started.elapsed());
 
     let skeleton = Skeleton::new(&model);
-    let base = base_pose(&skeleton);
+    let started = Instant::now();
+    let clips = Clips::load(&clips_dir(&path), &skeleton);
+    log::info!(
+        "loaded {} idle actions{}{}{} in {:.2?}",
+        clips.idles.len(),
+        if clips.stand.is_some() { ", the stand" } else { "" },
+        if clips.dragging.is_some() { ", the dragging loop" } else { "" },
+        if clips.sit.is_some() { ", the sit" } else { "" },
+        started.elapsed()
+    );
+    let base = stand_pose(&skeleton, &clips);
     let colliders = colliders::build(&model, &skeleton, &base);
     for c in &colliders {
         log::debug!("collider on node {}: radius {:.3} m, length {:.3} m", c.node, c.radius, c.a.distance(c.b));
@@ -80,15 +90,6 @@ fn main() {
     rebuilding while the model moves. Its click-through outline covers the model with hair and skirt at rest: a
     clickable box around everywhere they could swing would catch clicks meant for windows beside it.
     */
-    let started = Instant::now();
-    let clips = Clips::load(&clips_dir(&path), &skeleton);
-    log::info!(
-        "loaded {} idle actions{}{} in {:.2?}",
-        clips.idles.len(),
-        if clips.dragging.is_some() { ", the dragging loop" } else { "" },
-        if clips.sit.is_some() { ", the sit" } else { "" },
-        started.elapsed()
-    );
     let started = Instant::now();
     let mut stances = Stances::build(&model, &skeleton, &base, &physics, clips, SILHOUETTE_BANDS);
     let outlines = std::mem::take(&mut stances.outlines);

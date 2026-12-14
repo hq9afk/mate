@@ -449,14 +449,14 @@ fn sink(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{avatar::model::keqing, motion::animation::base_pose, motion::colliders};
+    use crate::{avatar::model::keqing, motion::animation::stand_pose, motion::colliders};
 
     const SINK: f32 = 0.01; // max sink; 2 passes may not clear
 
     fn setup() -> (Model, Skeleton, Pose, Physics) {
         let m = keqing();
         let sk = Skeleton::new(&m);
-        let base = base_pose(&sk);
+        let base = stand_pose(&sk, &crate::motion::clip::baked(&sk));
         let mut ph = Physics::new(&m, &sk, &base, colliders::build(&m, &sk, &base));
         ph.pre_roll(1.0, &sk.world(&base));
         (m, sk, base, ph)

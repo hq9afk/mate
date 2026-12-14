@@ -53,6 +53,11 @@ pub fn base_pose(sk: &Skeleton) -> Pose {
     pose
 }
 
+/// The standing pose: the stand clip's first frame, else `base_pose`.
+pub fn stand_pose(sk: &Skeleton, clips: &Clips) -> Pose {
+    clips.stand.as_ref().map_or_else(|| base_pose(sk), |c| c.sample(0.0))
+}
+
 /// Rotation that turns a bone `yaw` degrees towards the viewer's right and `pitch` degrees up.
 fn look(yaw: f32, pitch: f32) -> Quat {
     Quat::from_rotation_y(yaw.to_radians()) * Quat::from_rotation_x(-pitch.to_radians())
@@ -269,7 +274,7 @@ impl Stances {
         }
         let waist = contact(model, sk, &poses[Stance::Lifted.index()], Stance::Lifted);
         let soles = contact(model, sk, base, Stance::Stand).y;
-        clips.measure_soles(sk, soles);
+        clips.measure_soles(sk, base, soles);
         clips.measure_seat(sk, |p| contact(model, sk, p, Stance::Sit).y);
         let gait = Gait::new(sk, base, soles);
         /*
@@ -651,10 +656,11 @@ mod tests {
 
     fn setup_with(m: Model) -> (Model, Skeleton, Physics, Stances) {
         let sk = Skeleton::new(&m);
-        let base = base_pose(&sk);
+        let clips = baked(&sk);
+        let base = stand_pose(&sk, &clips);
         let mut physics = Physics::new(&m, &sk, &base, colliders::build(&m, &sk, &base));
         physics.pre_roll(1.0, &sk.world(&base));
-        let stances = Stances::build(&m, &sk, &base, &physics, baked(&sk), 64);
+        let stances = Stances::build(&m, &sk, &base, &physics, clips, 64);
         (m, sk, physics, stances)
     }
 
@@ -711,8 +717,8 @@ mod tests {
     fn stand_frame_keeps_step_4_scale() {
         let (_, _, _, st) = setup();
         let (lo, hi) = st.frames[Stance::Stand.index()];
-        // Step 4's 314×500 surface.
-        assert!(((hi.x - lo.x) / (hi.y - lo.y) * 500.0 - 314.0).abs() < 2.0, "{lo} {hi}");
+        // 317×500 since step 15's stand clip; step 4's procedural pose was 314×500.
+        assert!(((hi.x - lo.x) / (hi.y - lo.y) * 500.0 - 317.0).abs() < 2.0, "{lo} {hi}");
     }
 
     /**
