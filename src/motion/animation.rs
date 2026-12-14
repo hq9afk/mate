@@ -285,7 +285,8 @@ impl Stances {
             .iter()
             .zip(&poses)
             .map(|(&s, pose)| {
-                let bases = if s == Stance::Stand { physics.bases() } else { physics.stance_bases(&sk.world(pose)) };
+                // Settled in every stance, so cloth with gravity rests where it hangs, not at the cone's edge.
+                let bases = physics.stance_bases(&sk.world(pose));
                 let mut ph = physics.clone();
                 ph.rebase(&bases);
                 let mut frame = EMPTY;
@@ -717,8 +718,8 @@ mod tests {
     fn stand_frame_keeps_step_4_scale() {
         let (_, _, _, st) = setup();
         let (lo, hi) = st.frames[Stance::Stand.index()];
-        // 317×500 since step 15's stand clip; step 4's procedural pose was 314×500.
-        assert!(((hi.x - lo.x) / (hi.y - lo.y) * 500.0 - 317.0).abs() < 2.0, "{lo} {hi}");
+        // 304×500 since step 15's stand clip and settled sleeves; step 4's procedural pose was 314×500.
+        assert!(((hi.x - lo.x) / (hi.y - lo.y) * 500.0 - 304.0).abs() < 2.0, "{lo} {hi}");
     }
 
     /**

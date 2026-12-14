@@ -12,22 +12,10 @@ pub const MAX_STEPS: u32 = 6; // per frame; rest dropped
 const TELEPORT: f32 = 0.3; // m jump that carries hair
 const VIRTUAL_TAIL: f32 = 0.07; // m past a VRM 0.x leaf
 const MOVING: f32 = 3e-3; // m per step; above idle skirt nudges
-const GRAVITY: Vec3 = Vec3::new(0.0, -1.0, 0.0); // for arm cloth with none; knob
 const PANEL_PERCENTILE: usize = 90; // of vertex distances, for hit radius
 const REST_CLEARANCE: f32 = 0.005; // m from body at rest
 const FOLLOW: f32 = 0.8; // skirt share of thigh swing; knob
 const FOLLOW_RANGE: f32 = 0.15; // m past a thigh, fading
-const CARRIED_BY: [&str; 8] = // sleeves follow these
-    [
-        "leftShoulder",
-        "leftUpperArm",
-        "leftLowerArm",
-        "leftHand",
-        "rightShoulder",
-        "rightUpperArm",
-        "rightLowerArm",
-        "rightHand",
-    ];
 
 #[derive(Debug, Clone, Copy)]
 enum Parent {
@@ -40,7 +28,7 @@ enum Parent {
 #[derive(Clone)]
 struct Joint {
     node: usize,
-    anchor: Option<usize>, // bone carrying `base`; arm chains
+    anchor: Option<usize>, // limb carrying `base`; embedded joints
     parent: Option<Parent>,
     anchored: bool, // root: pulled to base direction
     offset: Vec3,   // from parent joint, parent's frame
@@ -132,7 +120,6 @@ impl Physics {
         let t_pose = sk.world(&Pose::default());
         let t_ends: Vec<(Vec3, Vec3)> = colliders.iter().map(|c| c.ends(&t_pose)).collect();
         let mut joints: Vec<Joint> = Vec::new();
-        let carried: Vec<usize> = CARRIED_BY.iter().filter_map(|b| sk.bone(b)).collect();
         let hips = sk.bone("hips");
         for chain in &model.springs {
             let anchor = anchor_bone(sk, chain.joints[0].node);
@@ -164,7 +151,8 @@ impl Physics {
                     })
                     .collect::<Vec<usize>>();
                 let embedded = ignore.iter().any(|&c| Some(colliders[c].node) != anchor);
-                let anchor = anchor.filter(|a| embedded || carried.contains(a));
+                // Only joints inside a limb turn with it; cloth hanging from one just moves with it, and keeps hanging.
+                let anchor = anchor.filter(|_| embedded);
                 let parent_rotation = parent_node.map_or(Quat::IDENTITY, |q| bw.rotations[q]);
                 let base_rotation = bw.rotations[j.node];
                 joints.push(Joint {
@@ -181,7 +169,7 @@ impl Physics {
                     stiffness: j.stiffness,
                     drag: j.drag,
                     radius: j.radius,
-                    gravity: if j.gravity == Vec3::ZERO && anchor.is_some() { GRAVITY } else { j.gravity },
+                    gravity: j.gravity,
                     ignore,
                     follow,
                     tail,
@@ -215,11 +203,6 @@ impl Physics {
             cone: CONE.to_radians(),
             max_steps: MAX_STEPS,
         }
-    }
-
-    /// Every joint's `Joint::base`.
-    pub fn bases(&self) -> Vec<Quat> {
-        self.joints.iter().map(|j| j.base).collect()
     }
 
     /// Replaces every joint's base-pose rotation, keeping the tails where they are.

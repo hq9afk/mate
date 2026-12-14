@@ -82,8 +82,6 @@ fn main() {
     }
     let mut physics = Physics::new(&model, &skeleton, &base, colliders);
     physics.max_steps = settings.physics_max_steps;
-    // Start settled, so nothing jumps when the model first appears.
-    physics.pre_roll(1.0, &skeleton.world(&base));
 
     /*
     Each stance's frame covers every pose the animator and physics can reach in it, so it never needs
@@ -93,6 +91,9 @@ fn main() {
     let started = Instant::now();
     let mut stances = Stances::build(&model, &skeleton, &base, &physics, clips, SILHOUETTE_BANDS);
     let outlines = std::mem::take(&mut stances.outlines);
+    // Start settled on the standing bases, so nothing jumps when the model first appears.
+    physics.rebase(&stances.bases[Stance::Stand.index()]);
+    physics.pre_roll(1.0, &skeleton.world(&base));
     let actions = stances.clips.idles.len();
     log::info!("framed the reach of every stance and expression in {:.2?}", started.elapsed());
     let (stand_min, stand_max) = stances.frames[Stance::Stand.index()];
