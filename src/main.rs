@@ -216,8 +216,12 @@ fn main() {
     app.renderer.set_frame(app.frame.0, app.frame.1);
     let soles = app.px(app.stances.contacts[Stance::Stand.index()]);
     let areas: Vec<_> = outputs.iter().map(|(_, a)| *a).collect();
+    // The saved output, if it still holds the saved waist; a moved or resized monitor starts afresh.
     let named = |s: &Saved| {
-        outputs.iter().position(|(o, _)| app.output_state.info(o).and_then(|i| i.name).as_deref() == Some(&s.output))
+        outputs.iter().position(|(o, a)| {
+            app.output_state.info(o).and_then(|i| i.name).as_deref() == Some(&s.output)
+                && a.distance_sq(s.waist.0, s.waist.1) == 0.0
+        })
     };
     let (output, area, origin) = match saved.and_then(|s| named(&s).map(|i| (i, s))) {
         // Where the model was: the frame keeps the waist in place as it resizes; `follow_edge` puts it on its edge.
