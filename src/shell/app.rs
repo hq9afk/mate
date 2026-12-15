@@ -40,6 +40,7 @@ pub const IDLE_FRAME: Duration = Duration::from_millis(33); // 30 fps when idle
 const CURSOR_IDLE: Duration = Duration::from_secs(5); // still this long: stop looking at it
 const CURSOR_POLL: Duration = Duration::from_millis(50); // shortest gap between Hyprland cursor queries, unless held
 const REFRESH_SLACK: Duration = Duration::from_millis(20); // a draw due sooner waits for a frame callback
+const CALLBACK_EARLY: Duration = Duration::from_millis(4); // a callback this early draws, so `max_fps` doesn't slip a refresh
 
 pub const SNAP_HOLD: Duration = Duration::from_millis(400); // held this long to attach
 pub const UNSNAP_COOLDOWN: Duration = Duration::from_millis(300); // before attaching again
@@ -193,12 +194,12 @@ impl App {
             || self.behaviour.moving()
     }
 
-    /// When the next frame is due; held, at every frame callback.
+    /// When the next frame is due; held or changing stance, at every frame callback.
     fn next_draw(&self, full_rate: bool) -> Instant {
-        let gap = match (full_rate, &self.drag) {
+        let gap = match (full_rate, self.drag.is_some() || self.animator.eased() < 1.0) {
             (false, _) => self.idle_frame,
-            (true, Some(_)) => Duration::ZERO,
-            (true, None) => self.min_frame.unwrap_or(Duration::ZERO),
+            (true, true) => Duration::ZERO,
+            (true, false) => self.min_frame.unwrap_or(Duration::ZERO),
         };
         self.last_draw + gap
     }
@@ -269,7 +270,7 @@ impl App {
         let surface = pet.surface.wl_surface();
         surface.frame(qh, FrameCallbackData(surface.clone()));
         pet.frame_pending = true;
-        if pet.drawn && now < next {
+        if pet.drawn && now + CALLBACK_EARLY < next {
             // Due within a refresh; just ask to be woken at the next one.
             pet.surface.commit();
             return;

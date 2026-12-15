@@ -197,6 +197,8 @@ impl App {
         if let Some(pet) = self.pet.as_mut() {
             let origin = (pet.origin.0 + a.0 - b.0, pet.origin.1 + a.1 - b.1);
             set_margin(pet, origin);
+            // Draw at once, so the margin isn't committed with the old frame.
+            pet.drawn = false;
         }
         self.resize(true);
         if let Some(pet) = &self.pet {
