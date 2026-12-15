@@ -120,6 +120,7 @@ pub struct App {
 
     pub idle_frame: Duration,        // between frames when idle
     pub min_frame: Option<Duration>, // between frames at full rate and not held; `None`: every frame callback
+    pub fixed_frame: bool,           // surface sized once for every stance
     pub wake: Option<Instant>,       // tick then, with no frame callback outstanding
     pub start: Instant,
     pub last_draw: Instant,
@@ -245,12 +246,17 @@ impl App {
             // Waiting for the configure that brings the new size; it draws.
             return;
         }
-        let covered = self.animator.covered();
-        let mut want = self.stances.frame(covered);
-        // Standing keeps room for idle actions, so starting one never resizes the surface.
-        if self.animator.action_shown() || covered.contains(&Stance::Stand) {
-            want = (want.0.min(self.stances.acting.0), want.1.max(self.stances.acting.1));
-        }
+        let want = if self.fixed_frame {
+            self.stances.surface_frame()
+        } else {
+            let covered = self.animator.covered();
+            let mut want = self.stances.frame(covered);
+            // Standing keeps room for idle actions, so starting one never resizes the surface.
+            if self.animator.action_shown() || covered.contains(&Stance::Stand) {
+                want = (want.0.min(self.stances.acting.0), want.1.max(self.stances.acting.1));
+            }
+            want
+        };
         let want = self.fit(want);
         if (want != self.frame || self.shown_ppm != self.ppm) && !self.resize_frame(want) {
             return;

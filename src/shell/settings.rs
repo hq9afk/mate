@@ -15,6 +15,7 @@ pub struct Settings {
     pub min_frame: Option<Duration>, // from `max_fps`; `None` (0, the default): every frame callback
     pub max_texture: u32,            // px, largest side; 0 keeps full size
     pub physics_max_steps: u32,
+    pub fixed_frame: bool, // one surface size for every stance
 }
 
 impl Default for Settings {
@@ -26,6 +27,7 @@ impl Default for Settings {
             min_frame: None,
             max_texture: 0,
             physics_max_steps: MAX_STEPS,
+            fixed_frame: false,
         }
     }
 }
@@ -85,6 +87,7 @@ impl Settings {
                 }),
                 "performance.max_texture" => int.map(|n| s.max_texture = n),
                 "performance.physics_max_steps" => int.filter(|&n| n >= 1).map(|n| s.physics_max_steps = n),
+                "performance.fixed_frame" => int.filter(|&n| n <= 1).map(|n| s.fixed_frame = n == 1),
                 _ => {
                     log::warn!("settings.toml line {}: unknown key `{key}`", n + 1);
                     continue;
@@ -131,5 +134,10 @@ mod tests {
         assert_eq!(Settings::parse("", Path::new("/cfg")), Settings::default());
         let absolute = Settings::parse("[model]\npath = \"/models/b.vrm\"", Path::new("/cfg"));
         assert_eq!(absolute.model, Some("/models/b.vrm".into()));
+        let fixed = |t| Settings::parse(t, Path::new("/cfg")).fixed_frame;
+        assert!(fixed("[performance]\nfixed_frame = 1"));
+        assert!(!fixed("[performance]\nfixed_frame = 0"));
+        assert!(!fixed("[performance]\nfixed_frame = 2"));
+        assert!(!fixed(""));
     }
 }

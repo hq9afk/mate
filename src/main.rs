@@ -99,7 +99,9 @@ fn main() {
     let (stand_min, stand_max) = stances.frames[Stance::Stand.index()];
     let ppm = CHARACTER_HEIGHT / (stand_max.y - stand_min.y) as f64; // px/m, all stances
     let named = Stance::ALL.iter().map(|s| (format!("{s:?}"), stances.frames[s.index()]));
-    for (name, (min, max)) in named.chain([("idle actions".to_string(), stances.acting)]) {
+    for (name, (min, max)) in
+        named.chain([("idle actions".to_string(), stances.acting), ("surface".to_string(), stances.surface_frame())])
+    {
         log::debug!(
             "{name}: {:.0}x{:.0}",
             ((max.x - min.x) as f64 * ppm).ceil(),
@@ -184,6 +186,7 @@ fn main() {
         saved: None,
         idle_frame: settings.idle_frame,
         min_frame: settings.min_frame,
+        fixed_frame: settings.fixed_frame,
         wake: None,
         start: now,
         last_draw: now,

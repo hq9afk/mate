@@ -357,6 +357,12 @@ impl Stances {
             .map(|s| self.frames[s.index()])
             .fold((Vec3::MAX, Vec3::MIN), |(lo, hi), (a, b)| (lo.min(a), hi.max(b)))
     }
+
+    /// The frame covering every stance and the idle actions.
+    pub fn surface_frame(&self) -> (Vec3, Vec3) {
+        let (lo, hi) = self.frame(&Stance::ALL);
+        (lo.min(self.acting.0), hi.max(self.acting.1))
+    }
 }
 
 pub struct Animator {
@@ -663,6 +669,15 @@ mod tests {
         physics.pre_roll(1.0, &sk.world(&base));
         let stances = Stances::build(&m, &sk, &base, &physics, clips, 64);
         (m, sk, physics, stances)
+    }
+
+    #[test]
+    fn surface_frame_covers_every_stance() {
+        let (_, _, _, st) = setup();
+        let (lo, hi) = st.surface_frame();
+        for (a, b) in Stance::ALL.iter().map(|s| st.frames[s.index()]).chain([st.acting]) {
+            assert!(a.cmpge(lo).all() && b.cmple(hi).all(), "{a} {b} outside {lo} {hi}");
+        }
     }
 
     #[test]
