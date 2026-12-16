@@ -1,6 +1,7 @@
 use std::{
     collections::HashMap,
     ffi::c_void,
+    os::unix::net::UnixDatagram,
     ptr::NonNull,
     time::{Duration, Instant},
 };
@@ -54,6 +55,11 @@ pub const NOTCH: f64 = 15.0; // `wl_pointer` axis units
 pub const ZOOM_MIN: f64 = 0.5;
 pub const ZOOM_MAX: f64 = 2.0;
 
+/// `v` to the nearest `ZOOM_STEP`, clamped to `ZOOM_MIN..=ZOOM_MAX`; to hundredths so it prints cleanly.
+pub fn round_scale(v: f64) -> f64 {
+    ((v / ZOOM_STEP).round() * ZOOM_STEP * 100.0).round().clamp(ZOOM_MIN * 100.0, ZOOM_MAX * 100.0) / 100.0
+}
+
 pub const DRAG_LOCK: Duration = Duration::from_millis(300); // shortest drag; ME's `dragLockTimer`
 
 /**
@@ -87,6 +93,7 @@ pub struct App {
     pub layer_shell: LayerShell,
     pub display: NonNull<c_void>,
     pub pointer: Option<WlPointer>,
+    pub socket: Option<UnixDatagram>, // `mate scale` commands
 
     pub pet: Option<PetSurface>,  // `None` until outputs are known
     pub grab: Option<PetSurface>, // holds the grab across outputs
@@ -97,9 +104,9 @@ pub struct App {
     pub pending_frame: Option<(Vec3, Vec3)>, // after the requested resize
     pub ppm: f64,                            // px/m: `base_ppm * zoom`
     pub base_ppm: f64,                       // at zoom 1
-    pub zoom: f64,                   // on the current output
-    pub scale: HashMap<String, f64>, // per output name
-    pub shown_ppm: f64,              // current frame's `ppm`
+    pub zoom: f64,                           // on the current output
+    pub scale: HashMap<String, f64>,         // per output name
+    pub shown_ppm: f64,                      // current frame's `ppm`
     pub stances: Stances,
     pub outlines: Vec<(Silhouette, (Vec3, Vec3))>, // per stance: click outline, its box
     pub skeleton: Skeleton,
@@ -181,6 +188,23 @@ impl App {
         self.behaviour.ppm = self.ppm;
         if let Some(name) = self.pet.as_ref().and_then(|p| self.output_state.info(&p.output)?.name) {
             self.scale.insert(name, self.zoom);
+        }
+    }
+
+    /// Runs `<output> <scale>` from `mate scale`: sets that output's scale, at once if the model is on it.
+    pub fn command(&mut self, text: &str) {
+        let Some((name, value)) = text.trim().split_once(' ').and_then(|(n, v)| Some((n, v.parse::<f64>().ok()?)))
+        else {
+            log::warn!("bad command: {text}");
+            return;
+        };
+        let value = round_scale(value);
+        log::info!("scale of {name} set to {value}");
+        self.scale.insert(name.into(), value);
+        if self.pet.as_ref().and_then(|p| self.output_state.info(&p.output)?.name).as_deref() == Some(name) {
+            self.set_zoom(value);
+            // Resize without waiting for an idle frame.
+            self.wake = Some(Instant::now());
         }
     }
 
@@ -416,3 +440,17 @@ impl ProvidesRegistryState for App {
 
 smithay_client_toolkit::delegate_registry!(App);
 smithay_client_toolkit::delegate_dispatch2!(App);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scale_rounds_to_steps_within_range() {
+        assert_eq!(round_scale(1.63), 1.65);
+        assert_eq!(round_scale(1.62), 1.6);
+        assert_eq!(round_scale(1.1000000000000003), 1.1);
+        assert_eq!(round_scale(3.0), ZOOM_MAX);
+        assert_eq!(round_scale(0.1), ZOOM_MIN);
+    }
+}

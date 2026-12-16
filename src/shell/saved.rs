@@ -30,14 +30,8 @@ impl Saved {
     fn parse(text: &str) -> Option<Saved> {
         let v: Value = serde_json::from_str(text).ok()?;
         let stance = v["stance"].as_str()?;
-        let output: String = v["output"].as_str()?.into();
-        let scale = match v["scale"].as_object() {
-            Some(m) => m.iter().filter_map(|(k, z)| Some((k.clone(), z.as_f64()?))).collect(),
-            // Files from before zoom per output: one zoom, for the saved output
-            None => v["zoom"].as_f64().map(|z| (output.clone(), z)).into_iter().collect(),
-        };
         Some(Saved {
-            output,
+            output: v["output"].as_str()?.into(),
             waist: (v["waist"][0].as_f64()?, v["waist"][1].as_f64()?),
             attached: v["attached"].as_bool()?,
             // Only stances the model can rest in come back.
@@ -45,7 +39,7 @@ impl Saved {
                 .into_iter()
                 .filter(|s| !matches!(s, Stance::Lifted | Stance::Walk(_)))
                 .find(|s| format!("{s:?}") == stance)?,
-            scale,
+            scale: scale_in(&v),
         })
     }
 
@@ -53,14 +47,45 @@ impl Saved {
         Saved::parse(&std::fs::read_to_string(state_path("state.json")).ok()?)
     }
 
-    /// Writes through a temporary file, so a kill mid-write leaves the last state whole.
     pub fn store(&self) {
-        let path = state_path("state.json");
-        let tmp = path.with_extension("json.tmp");
-        if let Err(e) = std::fs::write(&tmp, self.to_json()).and_then(|_| std::fs::rename(&tmp, &path)) {
-            log::warn!("cannot save {}: {e}", path.display());
+        if let Err(e) = write(&self.to_json()) {
+            log::warn!("cannot save state.json: {e}");
         }
     }
+}
+
+/// The scale per output in `v`.
+fn scale_in(v: &Value) -> HashMap<String, f64> {
+    match v["scale"].as_object() {
+        Some(m) => m.iter().filter_map(|(k, z)| Some((k.clone(), z.as_f64()?))).collect(),
+        // Files from before scale per output: one zoom, for the saved output
+        None => v["output"].as_str().zip(v["zoom"].as_f64()).map(|(o, z)| (o.to_string(), z)).into_iter().collect(),
+    }
+}
+
+fn read() -> Option<Value> {
+    serde_json::from_str(&std::fs::read_to_string(state_path("state.json")).ok()?).ok()
+}
+
+/// Writes through a temporary file, so a kill mid-write leaves the last state whole.
+fn write(text: &str) -> std::io::Result<()> {
+    let path = state_path("state.json");
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, text).and_then(|_| std::fs::rename(&tmp, &path))
+}
+
+/// The scale per output, also from a file `mate scale` wrote before the model had a position.
+pub fn load_scale() -> HashMap<String, f64> {
+    read().map_or_default(|v| scale_in(&v))
+}
+
+/// Sets `output`'s scale in `state.json`, keeping the rest; for `mate scale` with no mate running.
+pub fn store_scale(output: &str, value: f64) -> std::io::Result<()> {
+    let mut v = read().filter(Value::is_object).unwrap_or_else(|| json!({}));
+    let mut scale = scale_in(&v);
+    scale.insert(output.into(), value);
+    v["scale"] = json!(scale);
+    write(&format!("{v:#}\n"))
 }
 
 #[cfg(test)]
@@ -77,7 +102,11 @@ mod tests {
         assert_eq!(Saved::parse(old), Some(Saved { scale: HashMap::new(), ..s.clone() }));
         let one = old.replace("\"Sit\"", "\"Sit\", \"zoom\": 1.3");
         let scale = HashMap::from([("DP-3".to_string(), 1.3)]);
-        assert_eq!(Saved::parse(&one), Some(Saved { scale, ..s.clone() }));
+        assert_eq!(Saved::parse(&one), Some(Saved { scale: scale.clone(), ..s.clone() }));
+        // `mate scale` before any position: no `Saved`, but the scale is kept.
+        let bare = r#"{"scale": {"DP-3": 1.3}}"#;
+        assert_eq!(Saved::parse(bare), None);
+        assert_eq!(scale_in(&serde_json::from_str(bare).unwrap()), scale);
         // Clinging to a side edge is gone; files from before still name it.
         assert_eq!(Saved::parse(&s.to_json().replace("Sit", "Cling(Left)")), None);
         let walking = Saved { stance: Stance::Walk(Side::Left), ..s };

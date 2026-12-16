@@ -52,6 +52,12 @@ pub fn focused_monitor() -> Option<String> {
     parse_focused(&request("j/monitors")?)
 }
 
+/// Names of the connected monitors.
+pub fn monitors() -> Option<Vec<String>> {
+    let v = request("j/monitors")?;
+    Some(v.as_array()?.iter().filter_map(|m| m["name"].as_str().map(String::from)).collect())
+}
+
 /// Whether any animation that can apply to layer surfaces is in effect.
 pub fn layer_animations_enabled() -> bool {
     request("j/animations").is_some_and(|v| parse_layer_animations(&v))

@@ -33,17 +33,24 @@ use motion::{
     stance::Stance,
 };
 use render::{Renderer, WaylandHandles};
-use shell::{app::App, saved::Saved, surface};
+use shell::{
+    app::{App, round_scale},
+    saved::{Saved, load_scale, store_scale},
+    surface,
+};
 
 const CHARACTER_HEIGHT: f64 = 500.0; // px
 const SILHOUETTE_BANDS: usize = 64; // rows in the click outline
 
 /**
 `mate [debug] [model]`: in the background, logging to `~/.local/state/mate/mate.log`; with `debug`, in the
-foreground, logging to the terminal too and with debug detail.
+foreground, logging to the terminal too and with debug detail. `mate scale set <output> <scale>` and `mate scale info` set and show the scale per output.
 */
 fn main() {
     let mut args: Vec<_> = std::env::args_os().skip(1).collect();
+    if args.first().is_some_and(|a| a == "scale") {
+        scale_command(&args[1..]);
+    }
     let debug = args.first().is_some_and(|a| a == "debug");
     if debug {
         args.remove(0);
@@ -53,6 +60,7 @@ fn main() {
     if !shell::daemon::lock_instance() {
         fail("mate is already running");
     }
+    let socket = shell::daemon::command_socket();
     let settings = shell::settings::Settings::load();
     // Before the daemon leaves the working directory.
     let path = std::path::absolute(model_path(args.pop(), settings.model.clone()))
@@ -157,6 +165,7 @@ fn main() {
         layer_shell,
         display,
         pointer: None,
+        socket,
         pet: None,
         grab: None,
         renderer,
@@ -209,9 +218,7 @@ fn main() {
         .cloned()
         .unwrap_or_else(|| fail("no outputs with a known position and size"));
     let saved = Saved::load();
-    if let Some(s) = &saved {
-        app.scale = s.scale.clone();
-    }
+    app.scale = load_scale();
     // The saved output, if it still holds the saved waist; a moved or resized monitor starts afresh.
     let named = |s: &Saved| {
         outputs.iter().position(|(o, a)| {
@@ -289,14 +296,23 @@ fn dispatch(queue: &mut EventQueue<App>, app: &mut App) -> Result<(), String> {
         let ns = w.saturating_duration_since(Instant::now()).as_nanos();
         ns.div_ceil(1_000_000).min(i32::MAX as u128) as i32 // ms, rounded up so it never wakes early
     });
-    let mut fd = libc::pollfd { fd: guard.connection_fd().as_raw_fd(), events: libc::POLLIN, revents: 0 };
-    // SAFETY: one valid `pollfd`, borrowed for the call.
-    let ready = unsafe { libc::poll(&mut fd, 1, timeout) };
-    if ready > 0 {
+    let pollfd = |fd| libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
+    // A negative fd is skipped by `poll`.
+    let socket = app.socket.as_ref().map_or(-1, |s| s.as_raw_fd());
+    let mut fds = [pollfd(guard.connection_fd().as_raw_fd()), pollfd(socket)];
+    // SAFETY: two valid `pollfd`s, borrowed for the call.
+    let ready = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, timeout) };
+    if ready > 0 && fds[0].revents != 0 {
         match guard.read() {
             Err(WaylandError::Io(e)) if e.kind() == std::io::ErrorKind::WouldBlock => {}
             r => _ = r.map_err(|e| e.to_string())?,
         }
+    }
+    let mut buf = [0u8; 256];
+    while fds[1].revents != 0
+        && let Some(Ok(n)) = app.socket.as_ref().map(|s| s.recv(&mut buf))
+    {
+        app.command(&String::from_utf8_lossy(&buf[..n]));
     }
     Ok(())
 }
@@ -318,6 +334,50 @@ fn clips_dir(model: &Path) -> PathBuf {
     let beside = model.parent().unwrap_or(Path::new(".")).join("clips");
     let others = [Path::new("/usr/share/mate/clips").into(), Path::new(env!("CARGO_MANIFEST_DIR")).join("asset/clips")];
     std::iter::once(beside.clone()).chain(others).find(|d| d.is_dir()).unwrap_or(beside)
+}
+
+/**
+`mate scale set <output> <scale>`: sets the scale in the running mate, else in `state.json`, and prints it.
+`mate scale info`: prints the saved scale of each connected output, else of each saved one.
+*/
+fn scale_command(args: &[std::ffi::OsString]) -> ! {
+    if let [info] = args
+        && info == "info"
+    {
+        let scale = load_scale();
+        let mut names = hyprland::monitors().unwrap_or_else(|| scale.keys().cloned().collect());
+        names.sort();
+        for name in names {
+            match scale.get(&name) {
+                Some(v) => println!("{name} {v:.2}"),
+                None => println!("{name} unset"),
+            }
+        }
+        std::process::exit(0);
+    }
+    let parsed = match args {
+        [set, output, value] if set == "set" => {
+            value.to_str().and_then(|v| v.parse::<f64>().ok()).filter(|v| v.is_finite()).map(|v| (output, v))
+        }
+        _ => None,
+    };
+    let Some((output, value)) = parsed else {
+        eprintln!("usage: mate scale set <output> <scale> | mate scale info");
+        std::process::exit(2);
+    };
+    let (output, value) = (output.to_string_lossy(), round_scale(value));
+    let message = format!("{output} {value:.2}");
+    let path = shell::daemon::state_path("mate.sock");
+    let sent = std::os::unix::net::UnixDatagram::unbound().and_then(|s| s.send_to(message.as_bytes(), &path));
+    // No mate running: it reads the file at its next start.
+    if sent.is_err()
+        && let Err(e) = store_scale(&output, value)
+    {
+        eprintln!("cannot save state.json: {e}");
+        std::process::exit(1);
+    }
+    println!("{message}");
+    std::process::exit(0);
 }
 
 fn fail(msg: &str) -> ! {

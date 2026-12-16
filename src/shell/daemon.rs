@@ -8,6 +8,7 @@ use std::{
     ffi::CStr,
     fs::{self, File, OpenOptions},
     io::Write,
+    os::unix::net::UnixDatagram,
     path::PathBuf,
     sync::Mutex,
     time::{SystemTime, UNIX_EPOCH},
@@ -132,6 +133,17 @@ pub fn lock_instance() -> bool {
             true
         }
     }
+}
+
+/// `mate.sock`, where `mate scale` reaches the running mate; call while holding the lock.
+pub fn command_socket() -> Option<UnixDatagram> {
+    let path = state_path("mate.sock");
+    // Left by a mate that died; the lock says none runs.
+    let _ = fs::remove_file(&path);
+    UnixDatagram::bind(&path)
+        .and_then(|s| s.set_nonblocking(true).map(|_| s))
+        .inspect_err(|e| log::warn!("cannot bind {}: {e}, `mate scale` won't reach this mate", path.display()))
+        .ok()
 }
 
 fn redirect(target: libc::c_int, path: &CStr, flags: libc::c_int) {
