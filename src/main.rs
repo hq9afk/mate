@@ -22,7 +22,7 @@ use wayland_client::{Connection, EventQueue, backend::WaylandError, globals::reg
 use avatar::{expression::Face, model::Model, skeleton::Skeleton};
 use desktop::{
     behaviour::Behaviour,
-    geometry::{on_edge, stretches},
+    geometry::fresh_spot,
     hyprland,
 };
 use motion::{
@@ -210,12 +210,7 @@ fn main() {
         queue.roundtrip(&mut app).unwrap_or_else(|e| fail(&format!("Wayland roundtrip failed: {e}")));
     }
     let outputs = surface::output_areas(&app.output_state);
-    let focused = hyprland::focused_monitor();
-    let (output, area) = outputs
-        .iter()
-        .find(|(o, _)| focused.is_some() && app.output_state.info(o).and_then(|i| i.name) == focused)
-        .or(outputs.first())
-        .cloned()
+    let first = surface::start_output(&app.output_state, &outputs, None)
         .unwrap_or_else(|| fail("no outputs with a known position and size"));
     let saved = Saved::load();
     app.scale = load_scale();
@@ -227,7 +222,7 @@ fn main() {
         })
     };
     let saved = saved.and_then(|s| named(&s).map(|i| (i, s)));
-    let start = saved.as_ref().map_or_else(|| outputs.iter().position(|(o, _)| *o == output).unwrap(), |(i, _)| *i);
+    let start = saved.as_ref().map_or(first, |(i, _)| *i);
     // The starting output's zoom, before any pixel size is taken.
     let zoom = app.output_zoom(&outputs[start].0);
     app.set_zoom(zoom);
@@ -249,13 +244,9 @@ fn main() {
         }
         // Standing on the middle of the longest outer stretch of the bottom edge, else of the whole edge.
         None => {
-            let i = start;
-            let longest = stretches(&areas, i).into_iter().max_by(|a, b| (a.1 - a.0).total_cmp(&(b.1 - b.0)));
-            let (start, end) = longest.unwrap_or((area.x, area.x + area.w));
-            if longest.is_some() {
-                app.attached = Some((0.0, 0.0));
-            }
-            (output, area, on_edge(area, soles, ((start + end) / 2.0 - soles.0, 0.0)))
+            let (origin, outer) = fresh_spot(&areas, start, soles);
+            app.attached = outer.then_some((0.0, 0.0));
+            (outputs[start].0.clone(), areas[start], origin)
         }
     };
     log::info!(

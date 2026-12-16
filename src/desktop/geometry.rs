@@ -99,6 +99,17 @@ pub fn on_edge(area: Rect, contact: (f64, f64), origin: (f64, f64)) -> (f64, f64
 }
 
 /**
+Where a fresh start puts the model: its `soles` on the middle of the longest outer stretch of `areas[i]`'s bottom
+edge, else of the whole edge. Returns the origin and whether it is on an outer stretch.
+*/
+pub fn fresh_spot(areas: &[Rect], i: usize, soles: (f64, f64)) -> ((f64, f64), bool) {
+    let a = areas[i];
+    let longest = stretches(areas, i).into_iter().max_by(|p, q| (p.1 - p.0).total_cmp(&(q.1 - q.0)));
+    let (start, end) = longest.unwrap_or((a.x, a.x + a.w));
+    (on_edge(a, soles, ((start + end) / 2.0 - soles.0, 0.0)), longest.is_some())
+}
+
+/**
 Coarse outline of a shape: horizontal bands, each with the left and right extent of the points in it.
 Coordinates are normalised to `0..1`, `y` downwards.
 */
@@ -144,7 +155,15 @@ impl Silhouette {
 
 #[cfg(test)]
 mod tests {
-    use super::{Rect, Silhouette, area_at, lands, on_edge, outer, snap, stretch, stretches};
+    use super::{Rect, Silhouette, area_at, fresh_spot, lands, on_edge, outer, snap, stretch, stretches};
+
+    #[test]
+    fn fresh_spot_stands_mid_outer_stretch() {
+        // A narrower area below the left of the first leaves (300, 1000) outer.
+        let areas = [Rect { x: 0.0, y: 0.0, w: 1000.0, h: 500.0 }, Rect { x: 0.0, y: 500.0, w: 300.0, h: 500.0 }];
+        assert_eq!(fresh_spot(&areas, 0, (50.0, 200.0)), ((600.0, 300.0), true));
+        assert_eq!(fresh_spot(&areas, 1, (50.0, 200.0)), ((100.0, 800.0), true));
+    }
 
     #[test]
     fn silhouette_bands() {

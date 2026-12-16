@@ -18,8 +18,11 @@ use wayland_client::{
 };
 
 use crate::{
-    desktop::geometry::{Rect, area_at},
-    motion::stance::Stance,
+    desktop::{
+        geometry::{Rect, area_at, fresh_spot},
+        hyprland,
+    },
+    motion::{animation::Animator, stance::Stance},
     render::WaylandHandles,
     shell::app::{App, PetSurface},
 };
@@ -35,6 +38,21 @@ pub fn output_areas(output_state: &OutputState) -> Vec<(wl_output::WlOutput, Rec
             Some((o, Rect { x: x as f64, y: y as f64, w: w as f64, h: h as f64 }))
         })
         .collect()
+}
+
+/// Index in `outputs` of where the model starts: the focused Hyprland monitor, else the first; never `except`.
+pub fn start_output(
+    output_state: &OutputState,
+    outputs: &[(wl_output::WlOutput, Rect)],
+    except: Option<&wl_output::WlOutput>,
+) -> Option<usize> {
+    let focused = hyprland::focused_monitor();
+    let kept = |o: &wl_output::WlOutput| except != Some(o);
+    let name = |o: &wl_output::WlOutput| output_state.info(o).and_then(|i| i.name);
+    outputs
+        .iter()
+        .position(|(o, _)| kept(o) && focused.is_some() && name(o) == focused)
+        .or_else(|| outputs.iter().position(|(o, _)| kept(o)))
 }
 
 pub fn surface_ptr(surface: &wl_surface::WlSurface) -> NonNull<c_void> {
@@ -231,6 +249,38 @@ impl App {
         self.renderer.resize(&mut pet.target, (size.0 * s).round() as u32, (size.1 * s).round() as u32);
     }
 
+    /// The model's output `gone` was unplugged: start afresh on another output, or exit when none is left.
+    fn rehome(&mut self, qh: &QueueHandle<Self>, gone: &wl_output::WlOutput) {
+        let Some(pet) = &self.pet else { return };
+        if pet.output != *gone {
+            return;
+        }
+        let old = pet.origin;
+        let outputs = output_areas(&self.output_state);
+        let Some(i) = start_output(&self.output_state, &outputs, Some(gone)) else {
+            log::info!("no output left");
+            self.exit = true;
+            return;
+        };
+        // A drag dies with its surface; cleared first so `switch_output` drops the old one.
+        self.drag = None;
+        self.grab = None;
+        self.face.release();
+        self.animator = Animator::new(&self.skeleton, &self.stances, Stance::Stand);
+        self.behaviour.reset(Stance::Stand);
+        let areas: Vec<Rect> = outputs.iter().map(|(_, a)| *a).collect();
+        let (origin, outer) = fresh_spot(&areas, i, self.px(self.stances.contacts[Stance::Stand.index()]));
+        self.attached = outer.then_some((0.0, 0.0));
+        self.carry = (0.0, 0.0);
+        let (output, area) = outputs[i].clone();
+        let name = self.output_state.info(&output).and_then(|i| i.name).unwrap_or_default();
+        log::info!("output unplugged, moving to {name}");
+        self.switch_output(qh, output, area, origin);
+        // A teleport for the physics.
+        let new = self.pet.as_ref().map_or(old, |p| p.origin);
+        self.surface_moved((new.0 - old.0, new.1 - old.1));
+    }
+
     /// Whether `surface` is the current pet (`Some(true)`), the grab holder (`Some(false)`), or neither.
     pub fn which(&self, surface: &wl_surface::WlSurface) -> Option<bool> {
         if self.pet.as_ref().is_some_and(|p| p.surface.wl_surface() == surface) {
@@ -308,14 +358,20 @@ impl OutputHandler for App {
     }
     fn new_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
     fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
-    fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
+    // Either this or `closed` may come first; the second finds the model moved already.
+    fn output_destroyed(&mut self, _: &Connection, qh: &QueueHandle<Self>, output: wl_output::WlOutput) {
+        self.rehome(qh, &output);
+    }
 }
 
 impl LayerShellHandler for App {
-    fn closed(&mut self, _: &Connection, _: &QueueHandle<Self>, layer: &LayerSurface) {
+    fn closed(&mut self, _: &Connection, qh: &QueueHandle<Self>, layer: &LayerSurface) {
         match self.which(layer.wl_surface()) {
             // The compositor took the surface away, e.g. its output was unplugged.
-            Some(true) => self.exit = true,
+            Some(true) => {
+                let gone = self.pet.as_ref().unwrap().output.clone();
+                self.rehome(qh, &gone);
+            }
             Some(false) => self.grab = None,
             None => {}
         }
