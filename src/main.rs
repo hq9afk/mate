@@ -166,7 +166,7 @@ fn main() {
         ppm,
         base_ppm: ppm,
         zoom: 1.0,
-        zooms: HashMap::new(),
+        scale: HashMap::new(),
         shown_ppm: ppm,
         outlines,
         animator: Animator::new(&skeleton, &stances, Stance::Stand),
@@ -210,7 +210,7 @@ fn main() {
         .unwrap_or_else(|| fail("no outputs with a known position and size"));
     let saved = Saved::load();
     if let Some(s) = &saved {
-        app.zooms = s.zooms.clone();
+        app.scale = s.scale.clone();
     }
     // The saved output, if it still holds the saved waist; a moved or resized monitor starts afresh.
     let named = |s: &Saved| {

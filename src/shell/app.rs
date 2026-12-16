@@ -98,7 +98,7 @@ pub struct App {
     pub ppm: f64,                            // px/m: `base_ppm * zoom`
     pub base_ppm: f64,                       // at zoom 1
     pub zoom: f64,                   // on the current output
-    pub zooms: HashMap<String, f64>, // per output name
+    pub scale: HashMap<String, f64>, // per output name
     pub shown_ppm: f64,              // current frame's `ppm`
     pub stances: Stances,
     pub outlines: Vec<(Silhouette, (Vec3, Vec3))>, // per stance: click outline, its box
@@ -180,14 +180,14 @@ impl App {
         self.ppm = self.base_ppm * self.zoom;
         self.behaviour.ppm = self.ppm;
         if let Some(name) = self.pet.as_ref().and_then(|p| self.output_state.info(&p.output)?.name) {
-            self.zooms.insert(name, self.zoom);
+            self.scale.insert(name, self.zoom);
         }
     }
 
     /// `output`'s own zoom; one not seen before takes the current zoom, so the model doesn't jump on a first visit.
     pub fn output_zoom(&mut self, output: &WlOutput) -> f64 {
         let Some(name) = self.output_state.info(output).and_then(|i| i.name) else { return self.zoom };
-        *self.zooms.entry(name).or_insert(self.zoom)
+        *self.scale.entry(name).or_insert(self.zoom)
     }
 
     /// Starts easing into `stance` over `duration` seconds; the click-through outline changes at once.
@@ -343,7 +343,7 @@ impl App {
         if self.attached.is_some() {
             waist.1 = pet.area.y + pet.area.h;
         }
-        let saved = Saved { output, waist, attached: self.attached.is_some(), stance, zooms: self.zooms.clone() };
+        let saved = Saved { output, waist, attached: self.attached.is_some(), stance, scale: self.scale.clone() };
         if self.saved.as_ref() != Some(&saved) {
             saved.store();
             self.saved = Some(saved);
