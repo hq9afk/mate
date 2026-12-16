@@ -1,5 +1,7 @@
 //! Where the model was, kept across restarts in `state.json` next to the log: its output, position and stance.
 
+use std::collections::HashMap;
+
 use serde_json::{Value, json};
 
 use crate::{motion::stance::Stance, shell::daemon::state_path};
@@ -10,7 +12,7 @@ pub struct Saved {
     pub waist: (f64, f64), // global px; on an edge, its coordinate
     pub attached: bool,    // on a bottom edge
     pub stance: Stance,
-    pub zoom: f64, // `App::zoom`
+    pub zooms: HashMap<String, f64>, // `App::zooms`
 }
 
 impl Saved {
@@ -20,7 +22,7 @@ impl Saved {
             "waist": [self.waist.0, self.waist.1],
             "attached": self.attached,
             "stance": format!("{:?}", self.stance),
-            "zoom": self.zoom,
+            "zooms": self.zooms,
         });
         format!("{v:#}\n")
     }
@@ -28,8 +30,14 @@ impl Saved {
     fn parse(text: &str) -> Option<Saved> {
         let v: Value = serde_json::from_str(text).ok()?;
         let stance = v["stance"].as_str()?;
+        let output: String = v["output"].as_str()?.into();
+        let zooms = match v["zooms"].as_object() {
+            Some(m) => m.iter().filter_map(|(k, z)| Some((k.clone(), z.as_f64()?))).collect(),
+            // Files from before zoom per output: one zoom, for the saved output
+            None => v["zoom"].as_f64().map(|z| (output.clone(), z)).into_iter().collect(),
+        };
         Some(Saved {
-            output: v["output"].as_str()?.into(),
+            output,
             waist: (v["waist"][0].as_f64()?, v["waist"][1].as_f64()?),
             attached: v["attached"].as_bool()?,
             // Only stances the model can rest in come back.
@@ -37,7 +45,7 @@ impl Saved {
                 .into_iter()
                 .filter(|s| !matches!(s, Stance::Lifted | Stance::Walk(_)))
                 .find(|s| format!("{s:?}") == stance)?,
-            zoom: v["zoom"].as_f64().unwrap_or(1.0), // none before zooming
+            zooms,
         })
     }
 
@@ -62,10 +70,14 @@ mod tests {
 
     #[test]
     fn round_trips_and_refuses_passing_stances() {
-        let s = Saved { output: "DP-3".into(), waist: (2600.0, 0.0), attached: true, stance: Stance::Sit, zoom: 1.3 };
+        let zooms = HashMap::from([("DP-3".to_string(), 1.3), ("DP-1".to_string(), 1.6)]);
+        let s = Saved { output: "DP-3".into(), waist: (2600.0, 0.0), attached: true, stance: Stance::Sit, zooms };
         assert_eq!(Saved::parse(&s.to_json()), Some(s.clone()));
         let old = r#"{"output": "DP-3", "waist": [2600.0, 0.0], "attached": true, "stance": "Sit"}"#;
-        assert_eq!(Saved::parse(old), Some(Saved { zoom: 1.0, ..s.clone() }));
+        assert_eq!(Saved::parse(old), Some(Saved { zooms: HashMap::new(), ..s.clone() }));
+        let one = old.replace("\"Sit\"", "\"Sit\", \"zoom\": 1.3");
+        let zooms = HashMap::from([("DP-3".to_string(), 1.3)]);
+        assert_eq!(Saved::parse(&one), Some(Saved { zooms, ..s.clone() }));
         // Clinging to a side edge is gone; files from before still name it.
         assert_eq!(Saved::parse(&s.to_json().replace("Sit", "Cling(Left)")), None);
         let walking = Saved { stance: Stance::Walk(Side::Left), ..s };

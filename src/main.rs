@@ -5,6 +5,7 @@ mod render;
 mod shell;
 
 use std::{
+    collections::HashMap,
     ffi::c_void,
     os::fd::AsRawFd,
     path::{Path, PathBuf},
@@ -165,6 +166,7 @@ fn main() {
         ppm,
         base_ppm: ppm,
         zoom: 1.0,
+        zooms: HashMap::new(),
         shown_ppm: ppm,
         outlines,
         animator: Animator::new(&skeleton, &stances, Stance::Stand),
@@ -208,14 +210,8 @@ fn main() {
         .unwrap_or_else(|| fail("no outputs with a known position and size"));
     let saved = Saved::load();
     if let Some(s) = &saved {
-        app.set_zoom(s.zoom);
-        app.shown_ppm = app.ppm;
+        app.zooms = s.zooms.clone();
     }
-    app.frame = app.fit(app.frame);
-    app.size = app.size_of(app.frame);
-    app.renderer.set_frame(app.frame.0, app.frame.1);
-    let soles = app.px(app.stances.contacts[Stance::Stand.index()]);
-    let areas: Vec<_> = outputs.iter().map(|(_, a)| *a).collect();
     // The saved output, if it still holds the saved waist; a moved or resized monitor starts afresh.
     let named = |s: &Saved| {
         outputs.iter().position(|(o, a)| {
@@ -223,7 +219,18 @@ fn main() {
                 && a.distance_sq(s.waist.0, s.waist.1) == 0.0
         })
     };
-    let (output, area, origin) = match saved.and_then(|s| named(&s).map(|i| (i, s))) {
+    let saved = saved.and_then(|s| named(&s).map(|i| (i, s)));
+    let start = saved.as_ref().map_or_else(|| outputs.iter().position(|(o, _)| *o == output).unwrap(), |(i, _)| *i);
+    // The starting output's zoom, before any pixel size is taken.
+    let zoom = app.output_zoom(&outputs[start].0);
+    app.set_zoom(zoom);
+    app.shown_ppm = app.ppm;
+    app.frame = app.fit(app.frame);
+    app.size = app.size_of(app.frame);
+    app.renderer.set_frame(app.frame.0, app.frame.1);
+    let soles = app.px(app.stances.contacts[Stance::Stand.index()]);
+    let areas: Vec<_> = outputs.iter().map(|(_, a)| *a).collect();
+    let (output, area, origin) = match saved {
         // Where the model was: the frame keeps the waist in place as it resizes; `follow_edge` puts it on its edge.
         Some((i, s)) => {
             app.animator = Animator::new(&app.skeleton, &app.stances, s.stance);
@@ -235,7 +242,7 @@ fn main() {
         }
         // Standing on the middle of the longest outer stretch of the bottom edge, else of the whole edge.
         None => {
-            let i = outputs.iter().position(|(o, _)| *o == output).unwrap();
+            let i = start;
             let longest = stretches(&areas, i).into_iter().max_by(|a, b| (a.1 - a.0).total_cmp(&(b.1 - b.0)));
             let (start, end) = longest.unwrap_or((area.x, area.x + area.w));
             if longest.is_some() {

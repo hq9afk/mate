@@ -146,8 +146,12 @@ impl App {
     because the pointer grab belongs to it until the button is released.
     */
     fn switch_output(&mut self, qh: &QueueHandle<Self>, output: wl_output::WlOutput, area: Rect, origin: (f64, f64)) {
+        let zoom = self.output_zoom(&output);
         let new = self.new_pet(qh, output, area, origin);
-        let Some(old) = self.pet.replace(new) else { return };
+        let old = self.pet.replace(new);
+        // Resized by the next `tick`, keeping the waist in place.
+        self.set_zoom(zoom);
+        let Some(old) = old else { return };
         if self.drag.is_some() && self.grab.is_none() {
             if let Ok(empty) = Region::new(&self.compositor) {
                 old.surface.set_input_region(Some(empty.wl_region()));

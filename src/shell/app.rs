@@ -1,4 +1,5 @@
 use std::{
+    collections::HashMap,
     ffi::c_void,
     ptr::NonNull,
     time::{Duration, Instant},
@@ -96,8 +97,9 @@ pub struct App {
     pub pending_frame: Option<(Vec3, Vec3)>, // after the requested resize
     pub ppm: f64,                            // px/m: `base_ppm * zoom`
     pub base_ppm: f64,                       // at zoom 1
-    pub zoom: f64,
-    pub shown_ppm: f64, // current frame's `ppm`
+    pub zoom: f64,                   // on the current output
+    pub zooms: HashMap<String, f64>, // per output name
+    pub shown_ppm: f64,              // current frame's `ppm`
     pub stances: Stances,
     pub outlines: Vec<(Silhouette, (Vec3, Vec3))>, // per stance: click outline, its box
     pub skeleton: Skeleton,
@@ -168,11 +170,23 @@ impl App {
         self.motion = (self.motion.0 + dx, self.motion.1 + dy);
     }
 
-    /// Sets the model's size, clamped to `ZOOM_MIN..=ZOOM_MAX`; the next `tick` resizes the surface.
+    /**
+    Sets the model's size, clamped to `ZOOM_MIN..=ZOOM_MAX`, and keeps it as its output's zoom; the next `tick`
+    resizes the surface.
+    */
     pub fn set_zoom(&mut self, zoom: f64) {
         self.zoom = zoom.clamp(ZOOM_MIN, ZOOM_MAX);
         self.ppm = self.base_ppm * self.zoom;
         self.behaviour.ppm = self.ppm;
+        if let Some(name) = self.pet.as_ref().and_then(|p| self.output_state.info(&p.output)?.name) {
+            self.zooms.insert(name, self.zoom);
+        }
+    }
+
+    /// `output`'s own zoom; one not seen before takes the current zoom, so the model doesn't jump on a first visit.
+    pub fn output_zoom(&mut self, output: &WlOutput) -> f64 {
+        let Some(name) = self.output_state.info(output).and_then(|i| i.name) else { return self.zoom };
+        *self.zooms.entry(name).or_insert(self.zoom)
     }
 
     /// Starts easing into `stance` over `duration` seconds; the click-through outline changes at once.
@@ -328,7 +342,7 @@ impl App {
         if self.attached.is_some() {
             waist.1 = pet.area.y + pet.area.h;
         }
-        let saved = Saved { output, waist, attached: self.attached.is_some(), stance, zoom: self.zoom };
+        let saved = Saved { output, waist, attached: self.attached.is_some(), stance, zooms: self.zooms.clone() };
         if self.saved.as_ref() != Some(&saved) {
             saved.store();
             self.saved = Some(saved);
