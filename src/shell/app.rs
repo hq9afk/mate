@@ -49,7 +49,7 @@ pub const SIT_SNAP: f64 = 40.0; // px from seat to edge to attach
 pub const UNSNAP: f64 = 50.0; // px pull to lift off
 pub const SNAP: f64 = 40.0; // px from feet to edge to land
 
-pub const ZOOM_STEP: f64 = 0.1; // per notch; ME's `scrollSensitivity`
+pub const ZOOM_STEP: f64 = 0.05; // per notch; half ME's `scrollSensitivity`
 pub const NOTCH: f64 = 15.0; // `wl_pointer` axis units
 pub const ZOOM_MIN: f64 = 0.5;
 pub const ZOOM_MAX: f64 = 2.0;
@@ -175,7 +175,8 @@ impl App {
     resizes the surface.
     */
     pub fn set_zoom(&mut self, zoom: f64) {
-        self.zoom = zoom.clamp(ZOOM_MIN, ZOOM_MAX);
+        // Rounded to hundredths, so float error from steps doesn't pile up
+        self.zoom = ((zoom * 100.0).round() / 100.0).clamp(ZOOM_MIN, ZOOM_MAX);
         self.ppm = self.base_ppm * self.zoom;
         self.behaviour.ppm = self.ppm;
         if let Some(name) = self.pet.as_ref().and_then(|p| self.output_state.info(&p.output)?.name) {
