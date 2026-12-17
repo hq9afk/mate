@@ -298,6 +298,12 @@ fn dispatch(queue: &mut EventQueue<App>, app: &mut App) -> Result<(), String> {
             Err(WaylandError::Io(e)) if e.kind() == std::io::ErrorKind::WouldBlock => {}
             r => _ = r.map_err(|e| e.to_string())?,
         }
+    } else {
+        /*
+        Cancels the prepared read before running commands: while one is held, a read elsewhere, like Mesa's roundtrip
+        when a swapchain is presented or torn down, waits for it, deadlocking this thread.
+        */
+        drop(guard);
     }
     let mut buf = [0u8; 256];
     while fds[1].revents != 0
