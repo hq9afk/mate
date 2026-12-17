@@ -8,7 +8,7 @@ use std::{
 
 use glam::{Vec2, Vec3};
 use smithay_client_toolkit::{
-    compositor::{CompositorState, FrameCallbackData},
+    compositor::{CompositorState, FrameCallbackData, Region},
     output::OutputState,
     registry::{ProvidesRegistryState, RegistryState},
     registry_handlers,
@@ -62,6 +62,36 @@ pub fn round_scale(v: f64) -> f64 {
 
 pub const DRAG_LOCK: Duration = Duration::from_millis(300); // shortest drag; ME's `dragLockTimer`
 
+/// What `mate visibility` asks for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Visibility {
+    Show,
+    Hide,
+    Toggle,
+}
+
+/// A command on `mate.sock`, from `mate scale` or `mate visibility`.
+#[derive(Debug, PartialEq)]
+pub enum Command {
+    Scale(String, f64),
+    Visibility(Visibility),
+}
+
+/// `scale <output> <scale>` or `visibility <show|hide|toggle>`.
+pub fn parse_command(text: &str) -> Option<Command> {
+    let mut words = text.split_whitespace();
+    let command = match (words.next()?, words.next()?, words.next()) {
+        ("scale", name, Some(value)) => {
+            Command::Scale(name.into(), value.parse().ok().filter(|v: &f64| v.is_finite())?)
+        }
+        ("visibility", "show", None) => Command::Visibility(Visibility::Show),
+        ("visibility", "hide", None) => Command::Visibility(Visibility::Hide),
+        ("visibility", "toggle", None) => Command::Visibility(Visibility::Toggle),
+        _ => return None,
+    };
+    words.next().is_none().then_some(command)
+}
+
 /**
 The model is held: where the pointer pressed the model, relative to its waist, and since when. Past `DRAG_LOCK` the
 grab point eases to the waist.
@@ -93,7 +123,8 @@ pub struct App {
     pub layer_shell: LayerShell,
     pub display: NonNull<c_void>,
     pub pointer: Option<WlPointer>,
-    pub socket: Option<UnixDatagram>, // `mate scale` commands
+    pub socket: Option<UnixDatagram>, // `mate scale` and `mate visibility` commands
+    pub hidden: bool,                 // by `mate visibility`: cleared, click-through, not ticking
 
     pub pet: Option<PetSurface>,  // `None` until outputs are known
     pub grab: Option<PetSurface>, // holds the grab across outputs
@@ -191,20 +222,73 @@ impl App {
         }
     }
 
-    /// Runs `<output> <scale>` from `mate scale`: sets that output's scale, at once if the model is on it.
-    pub fn command(&mut self, text: &str) {
-        let Some((name, value)) = text.trim().split_once(' ').and_then(|(n, v)| Some((n, v.parse::<f64>().ok()?)))
-        else {
+    /**
+    Runs a command from `mate.sock`, returning the reply for its sender: `scale` sets an output's scale, at once if
+    the model is on it, and replies nothing; `visibility` shows or hides the model and replies `shown` or `hidden`.
+    */
+    pub fn command(&mut self, text: &str) -> Option<String> {
+        let Some(command) = parse_command(text) else {
             log::warn!("bad command: {text}");
-            return;
+            return None;
         };
-        let value = round_scale(value);
-        log::info!("scale of {name} set to {value}");
-        self.scale.insert(name.into(), value);
-        if self.pet.as_ref().and_then(|p| self.output_state.info(&p.output)?.name).as_deref() == Some(name) {
-            self.set_zoom(value);
-            // Resize without waiting for an idle frame.
-            self.wake = Some(Instant::now());
+        match command {
+            Command::Scale(name, value) => {
+                let value = round_scale(value);
+                log::info!("scale of {name} set to {value}");
+                self.scale.insert(name.clone(), value);
+                if self.pet.as_ref().and_then(|p| self.output_state.info(&p.output)?.name) == Some(name) {
+                    self.set_zoom(value);
+                    // Resize without waiting for an idle frame.
+                    self.wake = Some(Instant::now());
+                }
+                None
+            }
+            Command::Visibility(v) => {
+                self.set_hidden(match v {
+                    Visibility::Show => false,
+                    Visibility::Hide => true,
+                    Visibility::Toggle => !self.hidden,
+                });
+                Some(if self.hidden { "hidden" } else { "shown" }.into())
+            }
+        }
+    }
+
+    /**
+    Hides the model: drops any drag, presents a transparent frame with an empty input region, and stops ticking.
+    Showing draws it again where it was.
+    */
+    pub fn set_hidden(&mut self, hidden: bool) {
+        if hidden == self.hidden {
+            return;
+        }
+        self.hidden = hidden;
+        log::info!("model {}", if hidden { "hidden" } else { "shown" });
+        if hidden {
+            // The grab dies with the input region; as in `rehome`.
+            self.drag = None;
+            self.grab = None;
+            self.face.release();
+            self.wake = None;
+            let Some(pet) = &self.pet else { return };
+            if let Ok(empty) = Region::new(&self.compositor) {
+                pet.surface.set_input_region(Some(empty.wl_region()));
+            }
+            // Presenting commits the empty input region along with the transparent frame.
+            if pet.configured {
+                self.renderer.clear(&pet.target);
+            } else {
+                pet.surface.commit();
+            }
+        } else {
+            let now = Instant::now();
+            // No catching up on the time spent hidden.
+            self.last_update = now;
+            self.last_draw = now;
+            self.wake = Some(now);
+            let Some(pet) = &self.pet else { return };
+            self.update_input_region(pet);
+            self.pet.as_mut().unwrap().drawn = false;
         }
     }
 
@@ -247,6 +331,9 @@ impl App {
     /// Called from the current surface's frame callback, after its first configure and at `wake`.
     pub fn tick(&mut self, qh: &QueueHandle<Self>) {
         self.wake = None;
+        if self.hidden {
+            return;
+        }
         let now = Instant::now();
         let held = self.drag.as_ref().is_some_and(|d| !d.released);
         let due = self.pet.as_ref().is_some_and(|p| !p.drawn) || now >= self.next_draw(self.full_rate());
@@ -452,5 +539,19 @@ mod tests {
         assert_eq!(round_scale(1.1000000000000003), 1.1);
         assert_eq!(round_scale(3.0), ZOOM_MAX);
         assert_eq!(round_scale(0.1), ZOOM_MIN);
+    }
+
+    #[test]
+    fn commands_parse_by_verb() {
+        assert_eq!(parse_command("scale DP-1 1.25"), Some(Command::Scale("DP-1".into(), 1.25)));
+        assert_eq!(parse_command("visibility toggle\n"), Some(Command::Visibility(Visibility::Toggle)));
+        assert_eq!(parse_command("visibility hide"), Some(Command::Visibility(Visibility::Hide)));
+        assert_eq!(parse_command("visibility show"), Some(Command::Visibility(Visibility::Show)));
+        assert_eq!(parse_command("DP-1 1.25"), None);
+        assert_eq!(parse_command("scale DP-1 nan"), None);
+        assert_eq!(parse_command("scale DP-1 1 2"), None);
+        assert_eq!(parse_command("visibility maybe"), None);
+        assert_eq!(parse_command("visibility show now"), None);
+        assert_eq!(parse_command(""), None);
     }
 }

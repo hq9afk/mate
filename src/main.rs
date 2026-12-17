@@ -20,11 +20,7 @@ use smithay_client_toolkit::{
 use wayland_client::{Connection, EventQueue, backend::WaylandError, globals::registry_queue_init};
 
 use avatar::{expression::Face, model::Model, skeleton::Skeleton};
-use desktop::{
-    behaviour::Behaviour,
-    geometry::fresh_spot,
-    hyprland,
-};
+use desktop::{behaviour::Behaviour, geometry::fresh_spot, hyprland};
 use motion::{
     animation::{Animator, Stances, stand_pose},
     clip::Clips,
@@ -44,12 +40,15 @@ const SILHOUETTE_BANDS: usize = 64; // rows in the click outline
 
 /**
 `mate [debug] [model]`: in the background, logging to `~/.local/state/mate/mate.log`; with `debug`, in the
-foreground, logging to the terminal too and with debug detail. `mate scale set <output> <scale>` and `mate scale info` set and show the scale per output.
+foreground, logging to the terminal too and with debug detail. `mate scale set <output> <scale>` and `mate scale info` set and show the scale per output. `mate visibility show|hide|toggle` shows or hides the running mate's model.
 */
 fn main() {
     let mut args: Vec<_> = std::env::args_os().skip(1).collect();
     if args.first().is_some_and(|a| a == "scale") {
         scale_command(&args[1..]);
+    }
+    if args.first().is_some_and(|a| a == "visibility") {
+        visibility_command(&args[1..]);
     }
     let debug = args.first().is_some_and(|a| a == "debug");
     if debug {
@@ -166,6 +165,7 @@ fn main() {
         display,
         pointer: None,
         socket,
+        hidden: false,
         pet: None,
         grab: None,
         renderer,
@@ -301,9 +301,15 @@ fn dispatch(queue: &mut EventQueue<App>, app: &mut App) -> Result<(), String> {
     }
     let mut buf = [0u8; 256];
     while fds[1].revents != 0
-        && let Some(Ok(n)) = app.socket.as_ref().map(|s| s.recv(&mut buf))
+        && let Some(Ok((n, from))) = app.socket.as_ref().map(|s| s.recv_from(&mut buf))
     {
-        app.command(&String::from_utf8_lossy(&buf[..n]));
+        let reply = app.command(&String::from_utf8_lossy(&buf[..n]));
+        // An unbound sender, like `mate scale`'s, has no path to answer.
+        if let (Some(reply), Some(to), Some(socket)) = (reply, from.as_pathname(), &app.socket)
+            && let Err(e) = socket.send_to(reply.as_bytes(), to)
+        {
+            log::warn!("cannot reply to {}: {e}", to.display());
+        }
     }
     Ok(())
 }
@@ -357,9 +363,9 @@ fn scale_command(args: &[std::ffi::OsString]) -> ! {
         std::process::exit(2);
     };
     let (output, value) = (output.to_string_lossy(), round_scale(value));
-    let message = format!("{output} {value:.2}");
     let path = shell::daemon::state_path("mate.sock");
-    let sent = std::os::unix::net::UnixDatagram::unbound().and_then(|s| s.send_to(message.as_bytes(), &path));
+    let sent = std::os::unix::net::UnixDatagram::unbound()
+        .and_then(|s| s.send_to(format!("scale {output} {value:.2}").as_bytes(), &path));
     // No mate running: it reads the file at its next start.
     if sent.is_err()
         && let Err(e) = store_scale(&output, value)
@@ -367,8 +373,45 @@ fn scale_command(args: &[std::ffi::OsString]) -> ! {
         eprintln!("cannot save state.json: {e}");
         std::process::exit(1);
     }
-    println!("{message}");
+    println!("{output} {value:.2}");
     std::process::exit(0);
+}
+
+/// `mate visibility show|hide|toggle`: shows or hides the running mate's model, and prints `shown` or `hidden`.
+fn visibility_command(args: &[std::ffi::OsString]) -> ! {
+    let Some(verb) = (match args {
+        [v] => v.to_str().filter(|v| matches!(*v, "show" | "hide" | "toggle")),
+        _ => None,
+    }) else {
+        eprintln!("usage: mate visibility show|hide|toggle");
+        std::process::exit(2);
+    };
+    // Bound to a path, so the mate can answer.
+    let path = shell::daemon::state_path(&format!("mate-cli-{}.sock", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let reply = std::os::unix::net::UnixDatagram::bind(&path)
+        .map_err(|e| format!("cannot bind {}: {e}", path.display()))
+        .and_then(|s| {
+            s.send_to(format!("visibility {verb}").as_bytes(), shell::daemon::state_path("mate.sock"))
+                .map_err(|_| "mate is not running".to_string())?;
+            let mut buf = [0u8; 64];
+            s.set_read_timeout(Some(Duration::from_secs(1)))
+                .and_then(|_| s.recv(&mut buf))
+                .map(|n| String::from_utf8_lossy(&buf[..n]).into_owned())
+                // A mate from before `mate visibility` drops the command.
+                .map_err(|_| "mate did not answer; restart it if it predates `mate visibility`".to_string())
+        });
+    let _ = std::fs::remove_file(&path);
+    match reply {
+        Ok(state) => {
+            println!("{state}");
+            std::process::exit(0);
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            std::process::exit(1);
+        }
+    }
 }
 
 fn fail(msg: &str) -> ! {
