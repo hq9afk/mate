@@ -1,4 +1,5 @@
 mod avatar;
+mod cli;
 mod desktop;
 mod motion;
 mod render;
@@ -30,8 +31,8 @@ use motion::{
 };
 use render::{Renderer, WaylandHandles};
 use shell::{
-    app::{App, round_scale},
-    saved::{Saved, load_scale, store_scale},
+    app::App,
+    saved::{Saved, load_scale},
     surface,
 };
 
@@ -44,18 +45,7 @@ foreground, logging to the terminal too and with debug detail. `mate scale set <
 */
 fn main() {
     let mut args: Vec<_> = std::env::args_os().skip(1).collect();
-    if args.first().is_some_and(|a| a == "scale") {
-        scale_command(&args[1..]);
-    }
-    if args.first().is_some_and(|a| a == "visibility") {
-        visibility_command(&args[1..]);
-    }
-    if args.first().is_some_and(|a| a == "info") {
-        info_command(&args[1..]);
-    }
-    if let Some(verb) = args.first().and_then(|a| a.to_str()).filter(|a| matches!(*a, "move" | "sit")) {
-        place_command(verb, &args[1..]);
-    }
+    cli::run(&args);
     let debug = args.first().is_some_and(|a| a == "debug");
     if debug {
         args.remove(0);
@@ -344,128 +334,6 @@ fn clips_dir(model: &Path) -> PathBuf {
     let beside = model.parent().unwrap_or(Path::new(".")).join("clips");
     let others = [Path::new("/usr/share/mate/clips").into(), Path::new(env!("CARGO_MANIFEST_DIR")).join("asset/clips")];
     std::iter::once(beside.clone()).chain(others).find(|d| d.is_dir()).unwrap_or(beside)
-}
-
-/**
-`mate scale set <output> <scale>`: sets the scale in the running mate, else in `state.json`, and prints it.
-`mate scale info`: prints the saved scale of each connected output, else of each saved one.
-*/
-fn scale_command(args: &[std::ffi::OsString]) -> ! {
-    if let [info] = args
-        && info == "info"
-    {
-        let scale = load_scale();
-        let mut names = hyprland::monitors().unwrap_or_else(|| scale.keys().cloned().collect());
-        names.sort();
-        for name in names {
-            match scale.get(&name) {
-                Some(v) => println!("{name} {v:.2}"),
-                None => println!("{name} unset"),
-            }
-        }
-        std::process::exit(0);
-    }
-    let parsed = match args {
-        [set, output, value] if set == "set" => {
-            value.to_str().and_then(|v| v.parse::<f64>().ok()).filter(|v| v.is_finite()).map(|v| (output, v))
-        }
-        _ => None,
-    };
-    let Some((output, value)) = parsed else {
-        eprintln!("usage: mate scale set <output> <scale> | mate scale info");
-        std::process::exit(2);
-    };
-    let (output, value) = (output.to_string_lossy(), round_scale(value));
-    let path = shell::daemon::state_path("mate.sock");
-    let sent = std::os::unix::net::UnixDatagram::unbound()
-        .and_then(|s| s.send_to(format!("scale {output} {value:.2}").as_bytes(), &path));
-    // No mate running: it reads the file at its next start.
-    if sent.is_err()
-        && let Err(e) = store_scale(&output, value)
-    {
-        eprintln!("cannot save state.json: {e}");
-        std::process::exit(1);
-    }
-    println!("{output} {value:.2}");
-    std::process::exit(0);
-}
-
-/// `mate visibility show|hide|toggle`: shows or hides the running mate's model, and prints `shown` or `hidden`.
-fn visibility_command(args: &[std::ffi::OsString]) -> ! {
-    let Some(verb) = (match args {
-        [v] => v.to_str().filter(|v| matches!(*v, "show" | "hide" | "toggle")),
-        _ => None,
-    }) else {
-        eprintln!("usage: mate visibility show|hide|toggle");
-        std::process::exit(2);
-    };
-    answer(ask(&format!("visibility {verb}")));
-}
-
-/// `mate info`: prints the running mate's model path, output, position (as `mate move` takes it) and stance.
-fn info_command(args: &[std::ffi::OsString]) -> ! {
-    if !args.is_empty() {
-        eprintln!("usage: mate info");
-        std::process::exit(2);
-    }
-    answer(ask("info"));
-}
-
-/**
-`mate move [<output>] [<top|center|bottom> <left|center|right> | center | <x> <y>]`: stands the running mate's model
-there, at its startup spot on `<output>` without a position. `mate sit [<output>] [left|center|right|<x>]`: seats it
-on the bottom edge, in the middle without a side. `<x>` and `<y>` are integer logical pixels from the output's top
-left, where the feet or seat go under the hips, clamped to keep the model on the output. Either prints the output it
-is on.
-*/
-fn place_command(verb: &str, args: &[std::ffi::OsString]) -> ! {
-    let words: Option<Vec<_>> = args.iter().map(|a| a.to_str()).collect();
-    let text = words.map(|w| format!("{verb} {}", w.join(" "))).filter(|t| shell::app::parse_command(t).is_some());
-    let Some(text) = text else {
-        match verb {
-            "sit" => eprintln!("usage: mate sit [<output>] [left|center|right|<x>]"),
-            _ => eprintln!("usage: mate move [<output>] [<top|center|bottom> <left|center|right> | center | <x> <y>]"),
-        }
-        std::process::exit(2);
-    };
-    // Refusals start with `no `: `no output DP-9`, `no outer bottom edge there on DP-1`.
-    let reply = ask(&text).and_then(|r| if r.starts_with("no ") { Err(r) } else { Ok(r) });
-    answer(reply);
-}
-
-/// Sends `text` to the running mate and waits for its reply.
-fn ask(text: &str) -> Result<String, String> {
-    // Bound to a path, so the mate can answer.
-    let path = shell::daemon::state_path(&format!("mate-cli-{}.sock", std::process::id()));
-    let _ = std::fs::remove_file(&path);
-    let reply = std::os::unix::net::UnixDatagram::bind(&path)
-        .map_err(|e| format!("cannot bind {}: {e}", path.display()))
-        .and_then(|s| {
-            s.send_to(text.as_bytes(), shell::daemon::state_path("mate.sock"))
-                .map_err(|_| "mate is not running".to_string())?;
-            let mut buf = [0u8; 4096]; // `mate info` carries the model's path
-            s.set_read_timeout(Some(Duration::from_secs(1)))
-                .and_then(|_| s.recv(&mut buf))
-                .map(|n| String::from_utf8_lossy(&buf[..n]).into_owned())
-                // An older mate drops commands it doesn't know.
-                .map_err(|_| "mate did not answer; restart it if it predates this command".to_string())
-        });
-    let _ = std::fs::remove_file(&path);
-    reply
-}
-
-/// Prints the reply and exits 0, else the error and exits 1.
-fn answer(reply: Result<String, String>) -> ! {
-    match reply {
-        Ok(r) => {
-            println!("{r}");
-            std::process::exit(0);
-        }
-        Err(e) => {
-            eprintln!("{e}");
-            std::process::exit(1);
-        }
-    }
 }
 
 fn fail(msg: &str) -> ! {
