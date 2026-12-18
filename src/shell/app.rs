@@ -2,6 +2,7 @@ use std::{
     collections::HashMap,
     ffi::c_void,
     os::unix::net::UnixDatagram,
+    path::PathBuf,
     ptr::NonNull,
     time::{Duration, Instant},
 };
@@ -31,7 +32,7 @@ use crate::{
     desktop::hyprland,
     motion::animation::{Animator, Stances, TRANSITION},
     motion::physics::Physics,
-    motion::stance::Stance,
+    motion::stance::{Side, Stance},
     render::{Renderer, Target},
     shell::saved::Saved,
     shell::surface::{output_areas, set_margin},
@@ -70,12 +71,13 @@ pub enum Visibility {
     Toggle,
 }
 
-/// A command on `mate.sock`, from `mate scale`, `mate visibility` or `mate move`.
+/// A command on `mate.sock`, from `mate scale`, `visibility`, `move`, `sit` or `info`.
 #[derive(Debug, PartialEq)]
 pub enum Command {
     Scale(String, f64),
     Visibility(Visibility),
     Move(Option<String>, Place), // output, else the current one
+    Info,
 }
 
 /// `scale <output> <scale>`, `visibility <show|hide|toggle>`, `move [<output>] [<top|center|bottom> <left|center|right> | center | <x> <y>]` or `sit [<output>] [left|center|right|<x>]`.
@@ -88,6 +90,7 @@ pub fn parse_command(text: &str) -> Option<Command> {
         ["visibility", "toggle"] => Command::Visibility(Visibility::Toggle),
         ["move", rest @ ..] => parse_move(rest)?,
         ["sit", rest @ ..] => parse_sit(rest)?,
+        ["info"] => Command::Info,
         _ => return None,
     })
 }
@@ -173,7 +176,8 @@ pub struct App {
     pub layer_shell: LayerShell,
     pub display: NonNull<c_void>,
     pub pointer: Option<WlPointer>,
-    pub socket: Option<UnixDatagram>, // `mate scale`, `visibility` and `move` commands
+    pub model: PathBuf,               // loaded from, for `mate info`
+    pub socket: Option<UnixDatagram>, // `mate scale`, `visibility`, `move`, `sit` and `info` commands
     pub hidden: bool,                 // by `mate visibility`: cleared, click-through, not ticking
 
     pub pet: Option<PetSurface>,  // `None` until outputs are known
@@ -287,7 +291,7 @@ impl App {
     /**
     Runs a command from `mate.sock`, returning the reply for its sender: `scale` sets an output's scale, at once if
     the model is on it, and replies nothing; `visibility` shows or hides the model and replies `shown` or `hidden`;
-    `move` puts the model on an output and replies its name, or `no output <name>`.
+    `move` puts the model on an output and replies its name, or `no output <name>`; `info` replies `info()`.
     */
     pub fn command(&mut self, qh: &QueueHandle<Self>, text: &str) -> Option<String> {
         let Some(command) = parse_command(text) else {
@@ -330,7 +334,34 @@ impl App {
                     format!("no outer bottom edge there on {moved}")
                 })
             }
+            Command::Info => Some(self.info()),
         }
+    }
+
+    /**
+    `model`, `output`, `position` and `stance` lines, `key: value`. The position is where `mate move` and `mate sit`
+    take it: the contact under the hips, in logical pixels from the output's top left, so `mate move <x> <y>` puts
+    the model back there.
+    */
+    pub fn info(&self) -> String {
+        let mut lines = vec![format!("model: {}", self.model.display())];
+        if let Some(pet) = &self.pet {
+            let output = self.output_state.info(&pet.output).and_then(|i| i.name).unwrap_or_default();
+            let a = self.px(self.anchor(self.animator.stance()));
+            let x = pet.origin.0 + self.carry.0 + a.0 - pet.area.x;
+            let y = pet.origin.1 + self.carry.1 + a.1 - pet.area.y;
+            lines.push(format!("output: {output}"));
+            lines.push(format!("position: {} {}", x.round() as i64, y.round() as i64));
+        }
+        let stance = match self.animator.stance() {
+            Stance::Stand => "stand",
+            Stance::Lifted => "lifted",
+            Stance::Sit => "sit",
+            Stance::Walk(Side::Left) => "walk left",
+            Stance::Walk(Side::Right) => "walk right",
+        };
+        lines.push(format!("stance: {stance}"));
+        lines.join("\n")
     }
 
     /**
@@ -631,6 +662,8 @@ mod tests {
         assert_eq!(parse_command("scale DP-1 1 2"), None);
         assert_eq!(parse_command("visibility maybe"), None);
         assert_eq!(parse_command("visibility show now"), None);
+        assert_eq!(parse_command("info"), Some(Command::Info));
+        assert_eq!(parse_command("info now"), None);
         assert_eq!(parse_command(""), None);
     }
 

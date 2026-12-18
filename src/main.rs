@@ -40,7 +40,7 @@ const SILHOUETTE_BANDS: usize = 64; // rows in the click outline
 
 /**
 `mate [debug] [model]`: in the background, logging to `~/.local/state/mate/mate.log`; with `debug`, in the
-foreground, logging to the terminal too and with debug detail. `mate scale set <output> <scale>` and `mate scale info` set and show the scale per output. `mate visibility show|hide|toggle` shows or hides the running mate's model. `mate move [<output>] [<position>]` and `mate sit [<output>] [<side>]` move it.
+foreground, logging to the terminal too and with debug detail. `mate scale set <output> <scale>` and `mate scale info` set and show the scale per output. `mate visibility show|hide|toggle` shows or hides the running mate's model. `mate move [<output>] [<position>]` and `mate sit [<output>] [<side>]` move it. `mate info` shows its model, output, position and stance.
 */
 fn main() {
     let mut args: Vec<_> = std::env::args_os().skip(1).collect();
@@ -49,6 +49,9 @@ fn main() {
     }
     if args.first().is_some_and(|a| a == "visibility") {
         visibility_command(&args[1..]);
+    }
+    if args.first().is_some_and(|a| a == "info") {
+        info_command(&args[1..]);
     }
     if let Some(verb) = args.first().and_then(|a| a.to_str()).filter(|a| matches!(*a, "move" | "sit")) {
         place_command(verb, &args[1..]);
@@ -167,6 +170,7 @@ fn main() {
         layer_shell,
         display,
         pointer: None,
+        model: path,
         socket,
         hidden: false,
         pet: None,
@@ -398,6 +402,15 @@ fn visibility_command(args: &[std::ffi::OsString]) -> ! {
     answer(ask(&format!("visibility {verb}")));
 }
 
+/// `mate info`: prints the running mate's model path, output, position (as `mate move` takes it) and stance.
+fn info_command(args: &[std::ffi::OsString]) -> ! {
+    if !args.is_empty() {
+        eprintln!("usage: mate info");
+        std::process::exit(2);
+    }
+    answer(ask("info"));
+}
+
 /**
 `mate move [<output>] [<top|center|bottom> <left|center|right> | center | <x> <y>]`: stands the running mate's model
 there, at its startup spot on `<output>` without a position. `mate sit [<output>] [left|center|right|<x>]`: seats it
@@ -430,7 +443,7 @@ fn ask(text: &str) -> Result<String, String> {
         .and_then(|s| {
             s.send_to(text.as_bytes(), shell::daemon::state_path("mate.sock"))
                 .map_err(|_| "mate is not running".to_string())?;
-            let mut buf = [0u8; 64];
+            let mut buf = [0u8; 4096]; // `mate info` carries the model's path
             s.set_read_timeout(Some(Duration::from_secs(1)))
                 .and_then(|_| s.recv(&mut buf))
                 .map(|n| String::from_utf8_lossy(&buf[..n]).into_owned())
