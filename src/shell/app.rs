@@ -78,7 +78,7 @@ pub enum Command {
     Move(Option<String>, Place), // output, else the current one
 }
 
-/// `scale <output> <scale>`, `visibility <show|hide|toggle>` or `move [<output>] [<top|center|bottom> <left|center|right> | center]`.
+/// `scale <output> <scale>`, `visibility <show|hide|toggle>`, `move [<output>] [<top|center|bottom> <left|center|right> | center | <x> <y>]` or `sit [<output>] [left|center|right|<x>]`.
 pub fn parse_command(text: &str) -> Option<Command> {
     let words: Vec<&str> = text.split_whitespace().collect();
     Some(match words.as_slice() {
@@ -92,13 +92,21 @@ pub fn parse_command(text: &str) -> Option<Command> {
     })
 }
 
-/// `mate sit`'s words: an output unless the first is a position, then `left`, `center` or `right`, else `center`.
+/// An integer coordinate, in logical pixels from the output's top or left.
+fn px(w: &str) -> Option<Align> {
+    w.parse::<i32>().ok().map(|v| Align::Px(v.into()))
+}
+
+/**
+`mate sit`'s words: an output unless the first is a position, then `left`, `center`, `right` or an `x`, else
+`center`.
+*/
 fn parse_sit(words: &[&str]) -> Option<Command> {
     let x = |w: &str| match w {
         "left" => Some(Align::Start),
         "center" => Some(Align::Middle),
         "right" => Some(Align::End),
-        _ => None,
+        w => px(w),
     };
     let (output, rest) = match words {
         [w, rest @ ..] if x(w).is_none() => (Some(w.to_string()), rest),
@@ -112,10 +120,10 @@ fn parse_sit(words: &[&str]) -> Option<Command> {
     Some(Command::Move(output, Place::Seat(at)))
 }
 
-/// `mate move`'s words: an output unless the first is a vertical position, then the position.
+/// `mate move`'s words: an output unless the first is a vertical position or an `x`, then the position or `x y`.
 fn parse_move(words: &[&str]) -> Option<Command> {
     let (output, rest) = match words {
-        [w, rest @ ..] if !matches!(*w, "top" | "center" | "bottom") => (Some(w.to_string()), rest),
+        [w, rest @ ..] if !matches!(*w, "top" | "center" | "bottom") && px(w).is_none() => (Some(w.to_string()), rest),
         _ => (None, words),
     };
     let align = |w: &str, start, end| match w {
@@ -127,6 +135,7 @@ fn parse_move(words: &[&str]) -> Option<Command> {
     let place = match rest {
         [] if output.is_some() => Place::Fresh,
         ["center"] => Place::At { x: Align::Middle, y: Align::Middle },
+        [x, y] if px(x).is_some() => Place::At { x: px(x)?, y: px(y)? },
         [v, h] => Place::At { x: align(h, "left", "right")?, y: align(v, "top", "bottom")? },
         _ => return None,
     };
@@ -638,6 +647,11 @@ mod tests {
         assert_eq!(parse_command("move left top"), None);
         assert_eq!(parse_command("move top"), None);
         assert_eq!(parse_command("move DP-1 top left now"), None);
+        assert_eq!(parse_command("move 100 -20"), mv(None, at(Align::Px(100.0), Align::Px(-20.0))));
+        assert_eq!(parse_command("move DP-1 0 1080"), mv(Some("DP-1"), at(Align::Px(0.0), Align::Px(1080.0))));
+        assert_eq!(parse_command("move 100"), None);
+        assert_eq!(parse_command("move 100 top"), None);
+        assert_eq!(parse_command("move 1.5 2"), None);
     }
 
     #[test]
@@ -649,5 +663,8 @@ mod tests {
         assert_eq!(parse_command("sit DP-1 right"), sit(Some("DP-1"), Align::End));
         assert_eq!(parse_command("sit DP-1 top"), None);
         assert_eq!(parse_command("sit DP-1 left right"), None);
+        assert_eq!(parse_command("sit 300"), sit(None, Align::Px(300.0)));
+        assert_eq!(parse_command("sit DP-1 300"), sit(Some("DP-1"), Align::Px(300.0)));
+        assert_eq!(parse_command("sit 300 400"), None);
     }
 }

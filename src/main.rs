@@ -399,17 +399,19 @@ fn visibility_command(args: &[std::ffi::OsString]) -> ! {
 }
 
 /**
-`mate move [<output>] [<top|center|bottom> <left|center|right> | center]`: stands the running mate's model there, at
-its startup spot on `<output>` without a position. `mate sit [<output>] [left|center|right]`: seats it on the bottom
-edge, in the middle without a side. Either prints the output it is on.
+`mate move [<output>] [<top|center|bottom> <left|center|right> | center | <x> <y>]`: stands the running mate's model
+there, at its startup spot on `<output>` without a position. `mate sit [<output>] [left|center|right|<x>]`: seats it
+on the bottom edge, in the middle without a side. `<x>` and `<y>` are integer logical pixels from the output's top
+left, where the feet or seat go under the hips, clamped to keep the model on the output. Either prints the output it
+is on.
 */
 fn place_command(verb: &str, args: &[std::ffi::OsString]) -> ! {
     let words: Option<Vec<_>> = args.iter().map(|a| a.to_str()).collect();
     let text = words.map(|w| format!("{verb} {}", w.join(" "))).filter(|t| shell::app::parse_command(t).is_some());
     let Some(text) = text else {
         match verb {
-            "sit" => eprintln!("usage: mate sit [<output>] [left|center|right]"),
-            _ => eprintln!("usage: mate move [<output>] [<top|center|bottom> <left|center|right> | center]"),
+            "sit" => eprintln!("usage: mate sit [<output>] [left|center|right|<x>]"),
+            _ => eprintln!("usage: mate move [<output>] [<top|center|bottom> <left|center|right> | center | <x> <y>]"),
         }
         std::process::exit(2);
     };

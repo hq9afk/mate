@@ -294,7 +294,9 @@ impl App {
             Place::Fresh => fresh_spot(&areas, i, contact),
             Place::At { x, y } => {
                 let waist = spot(area, x, y, outline, contact);
-                (waist, y == Align::End && on_outer(waist))
+                // Standing on the bottom edge, by `Align::End` or a `y` clamped onto it.
+                let on_bottom = waist.1 + contact.1 >= area.y + area.h - 0.5;
+                (waist, on_bottom && on_outer(waist))
             }
             Place::Seat(x) => {
                 let waist = spot(area, x, Align::End, outline, contact);

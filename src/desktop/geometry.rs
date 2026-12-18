@@ -109,12 +109,13 @@ pub fn fresh_spot(areas: &[Rect], i: usize, soles: (f64, f64)) -> ((f64, f64), b
     (on_edge(a, soles, ((start + end) / 2.0 - soles.0, 0.0)), longest.is_some())
 }
 
-/// Where along one axis of an output `mate move` puts the model.
+/// Where along one axis of an output `mate move` or `mate sit` puts the model.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Align {
     Start, // top or left
     Middle,
-    End, // bottom or right
+    End,     // bottom or right
+    Px(f64), // the contact this far from the output's top or left, the outline kept on the output
 }
 
 /// A `mate move` or `mate sit` position on an output.
@@ -128,18 +129,23 @@ pub enum Place {
 /**
 Where `Place::At { x, y }` puts the waist, in global pixels: `outline` and `contact` are relative to the waist, the
 contact on the hips' line. The outline touches the sides it is aligned to, except at the bottom, where the contact
-is on the edge; centred across, the contact is on the middle.
+is on the edge; centred across, the contact is on the middle. At `Align::Px`, the contact is there, unless that
+takes the outline past the start or end it would align to.
 */
 pub fn spot(area: Rect, x: Align, y: Align, outline: Rect, contact: (f64, f64)) -> (f64, f64) {
+    let (left, right) = (area.x - outline.x, area.x + area.w - (outline.x + outline.w));
     let wx = match x {
-        Align::Start => area.x - outline.x,
+        Align::Start => left,
         Align::Middle => area.x + area.w / 2.0 - contact.0, // by the hips' line, not a lopsided outline
-        Align::End => area.x + area.w - (outline.x + outline.w),
+        Align::End => right,
+        Align::Px(px) => (area.x + px - contact.0).min(right).max(left), // `left` wins on a too narrow output
     };
+    let (top, bottom) = (area.y - outline.y, area.y + area.h - contact.1);
     let wy = match y {
-        Align::Start => area.y - outline.y,
+        Align::Start => top,
         Align::Middle => area.y + area.h / 2.0 - (outline.y + outline.h / 2.0),
-        Align::End => area.y + area.h - contact.1,
+        Align::End => bottom,
+        Align::Px(px) => (area.y + px - contact.1).min(bottom).max(top),
     };
     (wx, wy)
 }
@@ -202,6 +208,10 @@ mod tests {
         assert_eq!(at(Align::End, Align::End), (1870.0, 780.0));
         // Centred across by the soles, down by the outline.
         assert_eq!(at(Align::Middle, Align::Middle), (950.0, 440.0));
+        // The contact at a point, else clamped onto the output.
+        assert_eq!(at(Align::Px(500.0), Align::Px(700.0)), (490.0, 400.0));
+        assert_eq!(at(Align::Px(-100.0), Align::Px(5000.0)), (50.0, 780.0));
+        assert_eq!(at(Align::Px(5000.0), Align::Px(-100.0)), (1870.0, 100.0));
     }
 
     #[test]
