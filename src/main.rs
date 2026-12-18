@@ -40,7 +40,7 @@ const SILHOUETTE_BANDS: usize = 64; // rows in the click outline
 
 /**
 `mate [debug] [model]`: in the background, logging to `~/.local/state/mate/mate.log`; with `debug`, in the
-foreground, logging to the terminal too and with debug detail. `mate scale set <output> <scale>` and `mate scale info` set and show the scale per output. `mate visibility show|hide|toggle` shows or hides the running mate's model. `mate move [<output>] [<position>]` moves it.
+foreground, logging to the terminal too and with debug detail. `mate scale set <output> <scale>` and `mate scale info` set and show the scale per output. `mate visibility show|hide|toggle` shows or hides the running mate's model. `mate move [<output>] [<position>]` and `mate sit [<output>] [<side>]` move it.
 */
 fn main() {
     let mut args: Vec<_> = std::env::args_os().skip(1).collect();
@@ -50,8 +50,8 @@ fn main() {
     if args.first().is_some_and(|a| a == "visibility") {
         visibility_command(&args[1..]);
     }
-    if args.first().is_some_and(|a| a == "move") {
-        move_command(&args[1..]);
+    if let Some(verb) = args.first().and_then(|a| a.to_str()).filter(|a| matches!(*a, "move" | "sit")) {
+        place_command(verb, &args[1..]);
     }
     let debug = args.first().is_some_and(|a| a == "debug");
     if debug {
@@ -233,7 +233,7 @@ fn main() {
     app.frame = app.fit(app.frame);
     app.size = app.size_of(app.frame);
     app.renderer.set_frame(app.frame.0, app.frame.1);
-    let soles = app.px(app.stances.contacts[Stance::Stand.index()]);
+    let soles = app.px(app.anchor(Stance::Stand));
     let areas: Vec<_> = outputs.iter().map(|(_, a)| *a).collect();
     let (output, area, origin) = match saved {
         // Where the model was: the frame keeps the waist in place as it resizes; `follow_edge` puts it on its edge.
@@ -399,17 +399,22 @@ fn visibility_command(args: &[std::ffi::OsString]) -> ! {
 }
 
 /**
-`mate move [<output>] [<top|center|bottom> <left|center|right> | center]`: moves the running mate's model, to its
-startup spot on `<output>` without a position, and prints the output it is on.
+`mate move [<output>] [<top|center|bottom> <left|center|right> | center]`: stands the running mate's model there, at
+its startup spot on `<output>` without a position. `mate sit [<output>] [left|center|right]`: seats it on the bottom
+edge, in the middle without a side. Either prints the output it is on.
 */
-fn move_command(args: &[std::ffi::OsString]) -> ! {
+fn place_command(verb: &str, args: &[std::ffi::OsString]) -> ! {
     let words: Option<Vec<_>> = args.iter().map(|a| a.to_str()).collect();
-    let text = words.map(|w| format!("move {}", w.join(" "))).filter(|t| shell::app::parse_command(t).is_some());
+    let text = words.map(|w| format!("{verb} {}", w.join(" "))).filter(|t| shell::app::parse_command(t).is_some());
     let Some(text) = text else {
-        eprintln!("usage: mate move [<output>] [<top|center|bottom> <left|center|right> | center]");
+        match verb {
+            "sit" => eprintln!("usage: mate sit [<output>] [left|center|right]"),
+            _ => eprintln!("usage: mate move [<output>] [<top|center|bottom> <left|center|right> | center]"),
+        }
         std::process::exit(2);
     };
-    let reply = ask(&text).and_then(|r| if r.starts_with("no output") { Err(r) } else { Ok(r) });
+    // Refusals start with `no `: `no output DP-9`, `no outer bottom edge there on DP-1`.
+    let reply = ask(&text).and_then(|r| if r.starts_with("no ") { Err(r) } else { Ok(r) });
     answer(reply);
 }
 

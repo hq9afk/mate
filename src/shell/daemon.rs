@@ -142,9 +142,7 @@ pub fn command_socket() -> Option<UnixDatagram> {
     let _ = fs::remove_file(&path);
     UnixDatagram::bind(&path)
         .and_then(|s| s.set_nonblocking(true).map(|_| s))
-        .inspect_err(|e| {
-            log::warn!("cannot bind {}: {e}, `mate` commands won't reach this mate", path.display())
-        })
+        .inspect_err(|e| log::warn!("cannot bind {}: {e}, `mate` commands won't reach this mate", path.display()))
         .ok()
 }
 

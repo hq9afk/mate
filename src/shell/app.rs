@@ -82,15 +82,34 @@ pub enum Command {
 pub fn parse_command(text: &str) -> Option<Command> {
     let words: Vec<&str> = text.split_whitespace().collect();
     Some(match words.as_slice() {
-        ["scale", name, value] => {
-            Command::Scale((*name).into(), value.parse().ok().filter(|v: &f64| v.is_finite())?)
-        }
+        ["scale", name, value] => Command::Scale((*name).into(), value.parse().ok().filter(|v: &f64| v.is_finite())?),
         ["visibility", "show"] => Command::Visibility(Visibility::Show),
         ["visibility", "hide"] => Command::Visibility(Visibility::Hide),
         ["visibility", "toggle"] => Command::Visibility(Visibility::Toggle),
         ["move", rest @ ..] => parse_move(rest)?,
+        ["sit", rest @ ..] => parse_sit(rest)?,
         _ => return None,
     })
+}
+
+/// `mate sit`'s words: an output unless the first is a position, then `left`, `center` or `right`, else `center`.
+fn parse_sit(words: &[&str]) -> Option<Command> {
+    let x = |w: &str| match w {
+        "left" => Some(Align::Start),
+        "center" => Some(Align::Middle),
+        "right" => Some(Align::End),
+        _ => None,
+    };
+    let (output, rest) = match words {
+        [w, rest @ ..] if x(w).is_none() => (Some(w.to_string()), rest),
+        _ => (None, words),
+    };
+    let at = match rest {
+        [] => Align::Middle,
+        [w] => x(w)?,
+        _ => return None,
+    };
+    Some(Command::Move(output, Place::Seat(at)))
 }
 
 /// `mate move`'s words: an output unless the first is a vertical position, then the position.
@@ -223,6 +242,18 @@ impl App {
         Rect { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }
     }
 
+    /**
+    The point that places `stance` on an output: its contact's height, on the hips' line. The contact alone is the
+    lowest vertex, off to one side, and the outline box is lopsided, so neither centres the body.
+    */
+    pub fn anchor(&self, stance: Stance) -> Vec3 {
+        let mut p = self.stances.contacts[stance.index()];
+        if let Some(hips) = self.skeleton.bone("hips") {
+            p.x = self.skeleton.position(&self.stances.poses[stance.index()], hips).x;
+        }
+        p
+    }
+
     /// Tells the physics the surface moved by `(dx, dy)` logical pixels.
     pub fn surface_moved(&mut self, (dx, dy): (f64, f64)) {
         let metres = (1.0 / self.ppm) as f32;
@@ -284,8 +315,11 @@ impl App {
                 });
                 let Some(i) = i else { return Some(format!("no output {}", name.unwrap_or_default())) };
                 let moved = name_of(&outputs[i].0).unwrap_or_default();
-                self.place(qh, &outputs, i, place);
-                Some(moved)
+                Some(if self.place(qh, &outputs, i, place) {
+                    moved
+                } else {
+                    format!("no outer bottom edge there on {moved}")
+                })
             }
         }
     }
@@ -604,5 +638,16 @@ mod tests {
         assert_eq!(parse_command("move left top"), None);
         assert_eq!(parse_command("move top"), None);
         assert_eq!(parse_command("move DP-1 top left now"), None);
+    }
+
+    #[test]
+    fn sit_parses_output_and_side() {
+        let sit = |o: Option<&str>, x| Some(Command::Move(o.map(Into::into), Place::Seat(x)));
+        assert_eq!(parse_command("sit"), sit(None, Align::Middle));
+        assert_eq!(parse_command("sit left"), sit(None, Align::Start));
+        assert_eq!(parse_command("sit DP-1"), sit(Some("DP-1"), Align::Middle));
+        assert_eq!(parse_command("sit DP-1 right"), sit(Some("DP-1"), Align::End));
+        assert_eq!(parse_command("sit DP-1 top"), None);
+        assert_eq!(parse_command("sit DP-1 left right"), None);
     }
 }

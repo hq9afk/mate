@@ -117,21 +117,23 @@ pub enum Align {
     End, // bottom or right
 }
 
-/// A `mate move` position on an output.
+/// A `mate move` or `mate sit` position on an output.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Place {
-    At { x: Align, y: Align },
-    Fresh, // as at startup, by `fresh_spot`
+    At { x: Align, y: Align }, // standing
+    Fresh,                     // standing, as at startup, by `fresh_spot`
+    Seat(Align),               // sitting on the bottom edge
 }
 
 /**
-Where `Place::At { x, y }` puts the waist, in global pixels: `outline` and `contact` are relative to the waist. The
-outline touches the sides it is aligned to, except at the bottom, where the contact is on the edge.
+Where `Place::At { x, y }` puts the waist, in global pixels: `outline` and `contact` are relative to the waist, the
+contact on the hips' line. The outline touches the sides it is aligned to, except at the bottom, where the contact
+is on the edge; centred across, the contact is on the middle.
 */
 pub fn spot(area: Rect, x: Align, y: Align, outline: Rect, contact: (f64, f64)) -> (f64, f64) {
     let wx = match x {
         Align::Start => area.x - outline.x,
-        Align::Middle => area.x + area.w / 2.0 - (outline.x + outline.w / 2.0),
+        Align::Middle => area.x + area.w / 2.0 - contact.0, // by the hips' line, not a lopsided outline
         Align::End => area.x + area.w - (outline.x + outline.w),
     };
     let wy = match y {
@@ -192,13 +194,14 @@ mod tests {
 
     #[test]
     fn spot_aligns_outline_and_contact() {
-        // Outline 100x400 from 50 left of and 100 above the waist; soles 300 below it.
+        // Outline 100x400 from 50 left of and 100 above the waist; soles 10 right of and 300 below it.
         let outline = Rect { x: -50.0, y: -100.0, w: 100.0, h: 400.0 };
-        let contact = (0.0, 300.0);
+        let contact = (10.0, 300.0);
         let at = |x, y| spot(HDMI, x, y, outline, contact);
         assert_eq!(at(Align::Start, Align::Start), (50.0, 100.0));
         assert_eq!(at(Align::End, Align::End), (1870.0, 780.0));
-        assert_eq!(at(Align::Middle, Align::Middle), (960.0, 440.0));
+        // Centred across by the soles, down by the outline.
+        assert_eq!(at(Align::Middle, Align::Middle), (950.0, 440.0));
     }
 
     #[test]
