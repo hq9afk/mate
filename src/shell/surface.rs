@@ -1,4 +1,4 @@
-use std::{ffi::c_void, ptr::NonNull};
+use std::{ffi::c_void, ptr::NonNull, time::Instant};
 
 use glam::Vec3;
 
@@ -19,7 +19,7 @@ use wayland_client::{
 
 use crate::{
     desktop::{
-        geometry::{Rect, area_at, fresh_spot},
+        geometry::{Align, Place, Rect, area_at, fresh_spot, outer, spot},
         hyprland,
     },
     motion::{animation::Animator, stance::Stance},
@@ -255,27 +255,67 @@ impl App {
         if pet.output != *gone {
             return;
         }
-        let old = pet.origin;
         let outputs = output_areas(&self.output_state);
         let Some(i) = start_output(&self.output_state, &outputs, Some(gone)) else {
             log::info!("no output left");
             self.exit = true;
             return;
         };
+        log::info!("output unplugged");
+        self.place(qh, &outputs, i, Place::Fresh);
+    }
+
+    /**
+    Drops any drag and stands the model at `place` on `outputs[i]`. The spot is taken at that output's scale, by the
+    waist, which the next `tick` keeps in place as it resizes the surface.
+    */
+    pub fn place(&mut self, qh: &QueueHandle<Self>, outputs: &[(wl_output::WlOutput, Rect)], i: usize, place: Place) {
+        let Some(pet) = &self.pet else { return };
+        let old = pet.origin;
         // A drag dies with its surface; cleared first so `switch_output` drops the old one.
-        self.drag = None;
+        if self.drag.take().is_some() {
+            pet.surface.set_keyboard_interactivity(KeyboardInteractivity::None);
+        }
         self.grab = None;
         self.face.release();
         self.animator = Animator::new(&self.skeleton, &self.stances, Stance::Stand);
         self.behaviour.reset(Stance::Stand);
-        let areas: Vec<Rect> = outputs.iter().map(|(_, a)| *a).collect();
-        let (origin, outer) = fresh_spot(&areas, i, self.px(self.stances.contacts[Stance::Stand.index()]));
-        self.attached = outer.then_some((0.0, 0.0));
         self.carry = (0.0, 0.0);
+
         let (output, area) = outputs[i].clone();
+        let ppm = self.base_ppm * self.output_zoom(&output);
+        let w = self.stances.waist;
+        let rel = |p: Vec3| ((p.x - w.x) as f64 * ppm, (w.y - p.y) as f64 * ppm); // px from the waist
+        let contact = rel(self.stances.contacts[Stance::Stand.index()]);
+        let (min, max) = self.outlines[Stance::Stand.index()].1;
+        let top_left = rel(Vec3::new(min.x, max.y, 0.0));
+        let outline = Rect { x: top_left.0, y: top_left.1, w: (max.x - min.x) as f64 * ppm, h: (max.y - min.y) as f64 * ppm };
+        let areas: Vec<Rect> = outputs.iter().map(|(_, a)| *a).collect();
+        let (waist, attached) = match place {
+            Place::Fresh => fresh_spot(&areas, i, contact),
+            Place::At { x, y } => {
+                let waist = spot(area, x, y, outline, contact);
+                (waist, y == Align::End && outer(&areas, i, waist.0 + contact.0))
+            }
+        };
+        self.attached = attached.then_some((0.0, 0.0));
+        let now = self.px(w);
+        let origin = (waist.0 - now.0, waist.1 - now.1);
         let name = self.output_state.info(&output).and_then(|i| i.name).unwrap_or_default();
-        log::info!("output unplugged, moving to {name}");
-        self.switch_output(qh, output, area, origin);
+        log::info!("moving to {name} at {:.0}, {:.0}", origin.0, origin.1);
+
+        let pet = self.pet.as_mut().unwrap();
+        if pet.output == output {
+            set_margin(pet, origin);
+            pet.drawn = false;
+            if !self.hidden {
+                self.update_input_region(self.pet.as_ref().unwrap());
+                self.wake = Some(Instant::now());
+            }
+            self.pet.as_ref().unwrap().surface.commit();
+        } else {
+            self.switch_output(qh, output, area, origin);
+        }
         // A teleport for the physics.
         let new = self.pet.as_ref().map_or(old, |p| p.origin);
         self.surface_moved((new.0 - old.0, new.1 - old.1));

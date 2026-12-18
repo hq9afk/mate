@@ -135,7 +135,7 @@ pub fn lock_instance() -> bool {
     }
 }
 
-/// `mate.sock`, where `mate scale` and `mate visibility` reach the running mate; call while holding the lock.
+/// `mate.sock`, where `mate scale`, `visibility` and `move` reach the running mate; call while holding the lock.
 pub fn command_socket() -> Option<UnixDatagram> {
     let path = state_path("mate.sock");
     // Left by a mate that died; the lock says none runs.
@@ -143,7 +143,7 @@ pub fn command_socket() -> Option<UnixDatagram> {
     UnixDatagram::bind(&path)
         .and_then(|s| s.set_nonblocking(true).map(|_| s))
         .inspect_err(|e| {
-            log::warn!("cannot bind {}: {e}, `mate scale` and `mate visibility` won't reach this mate", path.display())
+            log::warn!("cannot bind {}: {e}, `mate` commands won't reach this mate", path.display())
         })
         .ok()
 }

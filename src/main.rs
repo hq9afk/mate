@@ -40,7 +40,7 @@ const SILHOUETTE_BANDS: usize = 64; // rows in the click outline
 
 /**
 `mate [debug] [model]`: in the background, logging to `~/.local/state/mate/mate.log`; with `debug`, in the
-foreground, logging to the terminal too and with debug detail. `mate scale set <output> <scale>` and `mate scale info` set and show the scale per output. `mate visibility show|hide|toggle` shows or hides the running mate's model.
+foreground, logging to the terminal too and with debug detail. `mate scale set <output> <scale>` and `mate scale info` set and show the scale per output. `mate visibility show|hide|toggle` shows or hides the running mate's model. `mate move [<output>] [<position>]` moves it.
 */
 fn main() {
     let mut args: Vec<_> = std::env::args_os().skip(1).collect();
@@ -49,6 +49,9 @@ fn main() {
     }
     if args.first().is_some_and(|a| a == "visibility") {
         visibility_command(&args[1..]);
+    }
+    if args.first().is_some_and(|a| a == "move") {
+        move_command(&args[1..]);
     }
     let debug = args.first().is_some_and(|a| a == "debug");
     if debug {
@@ -309,7 +312,7 @@ fn dispatch(queue: &mut EventQueue<App>, app: &mut App) -> Result<(), String> {
     while fds[1].revents != 0
         && let Some(Ok((n, from))) = app.socket.as_ref().map(|s| s.recv_from(&mut buf))
     {
-        let reply = app.command(&String::from_utf8_lossy(&buf[..n]));
+        let reply = app.command(&qh, &String::from_utf8_lossy(&buf[..n]));
         // An unbound sender, like `mate scale`'s, has no path to answer.
         if let (Some(reply), Some(to), Some(socket)) = (reply, from.as_pathname(), &app.socket)
             && let Err(e) = socket.send_to(reply.as_bytes(), to)
@@ -392,25 +395,50 @@ fn visibility_command(args: &[std::ffi::OsString]) -> ! {
         eprintln!("usage: mate visibility show|hide|toggle");
         std::process::exit(2);
     };
+    answer(ask(&format!("visibility {verb}")));
+}
+
+/**
+`mate move [<output>] [<top|center|bottom> <left|center|right> | center]`: moves the running mate's model, to its
+startup spot on `<output>` without a position, and prints the output it is on.
+*/
+fn move_command(args: &[std::ffi::OsString]) -> ! {
+    let words: Option<Vec<_>> = args.iter().map(|a| a.to_str()).collect();
+    let text = words.map(|w| format!("move {}", w.join(" "))).filter(|t| shell::app::parse_command(t).is_some());
+    let Some(text) = text else {
+        eprintln!("usage: mate move [<output>] [<top|center|bottom> <left|center|right> | center]");
+        std::process::exit(2);
+    };
+    let reply = ask(&text).and_then(|r| if r.starts_with("no output") { Err(r) } else { Ok(r) });
+    answer(reply);
+}
+
+/// Sends `text` to the running mate and waits for its reply.
+fn ask(text: &str) -> Result<String, String> {
     // Bound to a path, so the mate can answer.
     let path = shell::daemon::state_path(&format!("mate-cli-{}.sock", std::process::id()));
     let _ = std::fs::remove_file(&path);
     let reply = std::os::unix::net::UnixDatagram::bind(&path)
         .map_err(|e| format!("cannot bind {}: {e}", path.display()))
         .and_then(|s| {
-            s.send_to(format!("visibility {verb}").as_bytes(), shell::daemon::state_path("mate.sock"))
+            s.send_to(text.as_bytes(), shell::daemon::state_path("mate.sock"))
                 .map_err(|_| "mate is not running".to_string())?;
             let mut buf = [0u8; 64];
             s.set_read_timeout(Some(Duration::from_secs(1)))
                 .and_then(|_| s.recv(&mut buf))
                 .map(|n| String::from_utf8_lossy(&buf[..n]).into_owned())
-                // A mate from before `mate visibility` drops the command.
-                .map_err(|_| "mate did not answer; restart it if it predates `mate visibility`".to_string())
+                // An older mate drops commands it doesn't know.
+                .map_err(|_| "mate did not answer; restart it if it predates this command".to_string())
         });
     let _ = std::fs::remove_file(&path);
+    reply
+}
+
+/// Prints the reply and exits 0, else the error and exits 1.
+fn answer(reply: Result<String, String>) -> ! {
     match reply {
-        Ok(state) => {
-            println!("{state}");
+        Ok(r) => {
+            println!("{r}");
             std::process::exit(0);
         }
         Err(e) => {

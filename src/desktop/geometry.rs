@@ -109,6 +109,39 @@ pub fn fresh_spot(areas: &[Rect], i: usize, soles: (f64, f64)) -> ((f64, f64), b
     (on_edge(a, soles, ((start + end) / 2.0 - soles.0, 0.0)), longest.is_some())
 }
 
+/// Where along one axis of an output `mate move` puts the model.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Align {
+    Start, // top or left
+    Middle,
+    End, // bottom or right
+}
+
+/// A `mate move` position on an output.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Place {
+    At { x: Align, y: Align },
+    Fresh, // as at startup, by `fresh_spot`
+}
+
+/**
+Where `Place::At { x, y }` puts the waist, in global pixels: `outline` and `contact` are relative to the waist. The
+outline touches the sides it is aligned to, except at the bottom, where the contact is on the edge.
+*/
+pub fn spot(area: Rect, x: Align, y: Align, outline: Rect, contact: (f64, f64)) -> (f64, f64) {
+    let wx = match x {
+        Align::Start => area.x - outline.x,
+        Align::Middle => area.x + area.w / 2.0 - (outline.x + outline.w / 2.0),
+        Align::End => area.x + area.w - (outline.x + outline.w),
+    };
+    let wy = match y {
+        Align::Start => area.y - outline.y,
+        Align::Middle => area.y + area.h / 2.0 - (outline.y + outline.h / 2.0),
+        Align::End => area.y + area.h - contact.1,
+    };
+    (wx, wy)
+}
+
 /**
 Coarse outline of a shape: horizontal bands, each with the left and right extent of the points in it.
 Coordinates are normalised to `0..1`, `y` downwards.
@@ -155,7 +188,18 @@ impl Silhouette {
 
 #[cfg(test)]
 mod tests {
-    use super::{Rect, Silhouette, area_at, fresh_spot, lands, on_edge, outer, snap, stretch, stretches};
+    use super::{Align, Rect, Silhouette, area_at, fresh_spot, lands, on_edge, outer, snap, spot, stretch, stretches};
+
+    #[test]
+    fn spot_aligns_outline_and_contact() {
+        // Outline 100x400 from 50 left of and 100 above the waist; soles 300 below it.
+        let outline = Rect { x: -50.0, y: -100.0, w: 100.0, h: 400.0 };
+        let contact = (0.0, 300.0);
+        let at = |x, y| spot(HDMI, x, y, outline, contact);
+        assert_eq!(at(Align::Start, Align::Start), (50.0, 100.0));
+        assert_eq!(at(Align::End, Align::End), (1870.0, 780.0));
+        assert_eq!(at(Align::Middle, Align::Middle), (960.0, 440.0));
+    }
 
     #[test]
     fn fresh_spot_stands_mid_outer_stretch() {

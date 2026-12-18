@@ -27,7 +27,7 @@ use crate::{
     avatar::expression::Face,
     avatar::skeleton::Skeleton,
     desktop::behaviour::{Behaviour, Ctx, SETTLE},
-    desktop::geometry::{Rect, Silhouette, on_edge, stretch},
+    desktop::geometry::{Align, Place, Rect, Silhouette, on_edge, stretch},
     desktop::hyprland,
     motion::animation::{Animator, Stances, TRANSITION},
     motion::physics::Physics,
@@ -70,26 +70,48 @@ pub enum Visibility {
     Toggle,
 }
 
-/// A command on `mate.sock`, from `mate scale` or `mate visibility`.
+/// A command on `mate.sock`, from `mate scale`, `mate visibility` or `mate move`.
 #[derive(Debug, PartialEq)]
 pub enum Command {
     Scale(String, f64),
     Visibility(Visibility),
+    Move(Option<String>, Place), // output, else the current one
 }
 
-/// `scale <output> <scale>` or `visibility <show|hide|toggle>`.
+/// `scale <output> <scale>`, `visibility <show|hide|toggle>` or `move [<output>] [<top|center|bottom> <left|center|right> | center]`.
 pub fn parse_command(text: &str) -> Option<Command> {
-    let mut words = text.split_whitespace();
-    let command = match (words.next()?, words.next()?, words.next()) {
-        ("scale", name, Some(value)) => {
-            Command::Scale(name.into(), value.parse().ok().filter(|v: &f64| v.is_finite())?)
+    let words: Vec<&str> = text.split_whitespace().collect();
+    Some(match words.as_slice() {
+        ["scale", name, value] => {
+            Command::Scale((*name).into(), value.parse().ok().filter(|v: &f64| v.is_finite())?)
         }
-        ("visibility", "show", None) => Command::Visibility(Visibility::Show),
-        ("visibility", "hide", None) => Command::Visibility(Visibility::Hide),
-        ("visibility", "toggle", None) => Command::Visibility(Visibility::Toggle),
+        ["visibility", "show"] => Command::Visibility(Visibility::Show),
+        ["visibility", "hide"] => Command::Visibility(Visibility::Hide),
+        ["visibility", "toggle"] => Command::Visibility(Visibility::Toggle),
+        ["move", rest @ ..] => parse_move(rest)?,
+        _ => return None,
+    })
+}
+
+/// `mate move`'s words: an output unless the first is a vertical position, then the position.
+fn parse_move(words: &[&str]) -> Option<Command> {
+    let (output, rest) = match words {
+        [w, rest @ ..] if !matches!(*w, "top" | "center" | "bottom") => (Some(w.to_string()), rest),
+        _ => (None, words),
+    };
+    let align = |w: &str, start, end| match w {
+        "center" => Some(Align::Middle),
+        w if w == start => Some(Align::Start),
+        w if w == end => Some(Align::End),
+        _ => None,
+    };
+    let place = match rest {
+        [] if output.is_some() => Place::Fresh,
+        ["center"] => Place::At { x: Align::Middle, y: Align::Middle },
+        [v, h] => Place::At { x: align(h, "left", "right")?, y: align(v, "top", "bottom")? },
         _ => return None,
     };
-    words.next().is_none().then_some(command)
+    Some(Command::Move(output, place))
 }
 
 /**
@@ -123,7 +145,7 @@ pub struct App {
     pub layer_shell: LayerShell,
     pub display: NonNull<c_void>,
     pub pointer: Option<WlPointer>,
-    pub socket: Option<UnixDatagram>, // `mate scale` and `mate visibility` commands
+    pub socket: Option<UnixDatagram>, // `mate scale`, `visibility` and `move` commands
     pub hidden: bool,                 // by `mate visibility`: cleared, click-through, not ticking
 
     pub pet: Option<PetSurface>,  // `None` until outputs are known
@@ -224,9 +246,10 @@ impl App {
 
     /**
     Runs a command from `mate.sock`, returning the reply for its sender: `scale` sets an output's scale, at once if
-    the model is on it, and replies nothing; `visibility` shows or hides the model and replies `shown` or `hidden`.
+    the model is on it, and replies nothing; `visibility` shows or hides the model and replies `shown` or `hidden`;
+    `move` puts the model on an output and replies its name, or `no output <name>`.
     */
-    pub fn command(&mut self, text: &str) -> Option<String> {
+    pub fn command(&mut self, qh: &QueueHandle<Self>, text: &str) -> Option<String> {
         let Some(command) = parse_command(text) else {
             log::warn!("bad command: {text}");
             return None;
@@ -250,6 +273,19 @@ impl App {
                     Visibility::Toggle => !self.hidden,
                 });
                 Some(if self.hidden { "hidden" } else { "shown" }.into())
+            }
+            Command::Move(name, place) => {
+                let outputs = output_areas(&self.output_state);
+                let current = self.pet.as_ref().map(|p| &p.output);
+                let name_of = |o| self.output_state.info(o).and_then(|i| i.name);
+                let i = outputs.iter().position(|(o, _)| match &name {
+                    Some(n) => name_of(o).as_ref() == Some(n),
+                    None => Some(o) == current,
+                });
+                let Some(i) = i else { return Some(format!("no output {}", name.unwrap_or_default())) };
+                let moved = name_of(&outputs[i].0).unwrap_or_default();
+                self.place(qh, &outputs, i, place);
+                Some(moved)
             }
         }
     }
@@ -553,5 +589,20 @@ mod tests {
         assert_eq!(parse_command("visibility maybe"), None);
         assert_eq!(parse_command("visibility show now"), None);
         assert_eq!(parse_command(""), None);
+    }
+
+    #[test]
+    fn move_parses_output_and_position() {
+        let at = |x, y| Place::At { x, y };
+        let mv = |o: Option<&str>, p| Some(Command::Move(o.map(Into::into), p));
+        assert_eq!(parse_command("move DP-1"), mv(Some("DP-1"), Place::Fresh));
+        assert_eq!(parse_command("move top left"), mv(None, at(Align::Start, Align::Start)));
+        assert_eq!(parse_command("move DP-1 bottom center"), mv(Some("DP-1"), at(Align::Middle, Align::End)));
+        assert_eq!(parse_command("move center"), mv(None, at(Align::Middle, Align::Middle)));
+        assert_eq!(parse_command("move center right"), mv(None, at(Align::End, Align::Middle)));
+        assert_eq!(parse_command("move"), None);
+        assert_eq!(parse_command("move left top"), None);
+        assert_eq!(parse_command("move top"), None);
+        assert_eq!(parse_command("move DP-1 top left now"), None);
     }
 }
