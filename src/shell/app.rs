@@ -35,7 +35,7 @@ use crate::{
     motion::stance::{Side, Stance},
     render::{Renderer, Target},
     shell::command::{Command, Visibility, parse_command},
-    shell::saved::Saved,
+    shell::saved::{Saved, store_scale},
     shell::surface::{output_areas, set_margin},
 };
 
@@ -96,8 +96,8 @@ pub struct App {
     pub display: NonNull<c_void>,
     pub pointer: Option<WlPointer>,
     pub model: PathBuf,               // loaded from, for `mate info`
-    pub socket: Option<UnixDatagram>, // `mate scale`, `visibility`, `move`, `sit` and `info` commands
-    pub hidden: bool,                 // by `mate visibility`: cleared, click-through, not ticking
+    pub socket: Option<UnixDatagram>, // commands from `cli`
+    pub hidden: bool,                 // by `mate hide`: cleared, click-through, not ticking
 
     pub pet: Option<PetSurface>,  // `None` until outputs are known
     pub grab: Option<PetSurface>, // holds the grab across outputs
@@ -207,27 +207,31 @@ impl App {
         }
     }
 
-    /**
-    Runs a command from `mate.sock`, returning the reply for its sender: `scale` sets an output's scale, at once if
-    the model is on it, and replies nothing; `visibility` shows or hides the model and replies `shown` or `hidden`;
-    `move` puts the model on an output and replies its name, or `no output <name>`; `info` replies `info()`.
-    */
-    pub fn command(&mut self, qh: &QueueHandle<Self>, text: &str) -> Option<String> {
+    /// Runs a command from `mate.sock`, returning the result or the error for its sender to print.
+    pub fn command(&mut self, qh: &QueueHandle<Self>, text: &str) -> Result<String, String> {
         let Some(command) = parse_command(text) else {
             log::warn!("bad command: {text}");
-            return None;
+            return Err("the running mate does not know this command; restart it".into());
         };
         match command {
+            Command::Stop => {
+                self.exit = true;
+                Ok("stopped".into())
+            }
             Command::Scale(name, value) => {
+                let current = self.output_name();
+                let name = name.or_else(|| current.clone()).ok_or("the model is on no output")?;
                 let value = round_scale(value);
                 log::info!("scale of {name} set to {value}");
                 self.scale.insert(name.clone(), value);
-                if self.pet.as_ref().and_then(|p| self.output_state.info(&p.output)?.name) == Some(name) {
+                if current.as_ref() == Some(&name) {
                     self.set_zoom(value);
                     // Resize without waiting for an idle frame.
                     self.wake = Some(Instant::now());
                 }
-                None
+                // At once: `save` waits for the model to rest.
+                store_scale(&name, value).map_err(|e| format!("cannot save state.json: {e}"))?;
+                Ok(format!("{name} {value:.2}"))
             }
             Command::Visibility(v) => {
                 self.set_hidden(match v {
@@ -235,7 +239,7 @@ impl App {
                     Visibility::Hide => true,
                     Visibility::Toggle => !self.hidden,
                 });
-                Some(if self.hidden { "hidden" } else { "shown" }.into())
+                Ok(self.visibility().into())
             }
             Command::Move(name, place) => {
                 let outputs = output_areas(&self.output_state);
@@ -245,27 +249,37 @@ impl App {
                     Some(n) => name_of(o).as_ref() == Some(n),
                     None => Some(o) == current,
                 });
-                let Some(i) = i else { return Some(format!("no output {}", name.unwrap_or_default())) };
+                let i =
+                    i.ok_or_else(|| name.map_or("the model is on no output".into(), |n| format!("no output {n}")))?;
                 let moved = name_of(&outputs[i].0).unwrap_or_default();
-                Some(if self.place(qh, &outputs, i, place) {
-                    moved
+                if self.place(qh, &outputs, i, place) {
+                    Ok(moved)
                 } else {
-                    format!("no outer bottom edge there on {moved}")
-                })
+                    Err(format!("no outer bottom edge there on {moved}"))
+                }
             }
-            Command::Info => Some(self.info()),
+            Command::Info => Ok(self.info()),
         }
     }
 
+    /// The name of the output the model is on.
+    fn output_name(&self) -> Option<String> {
+        self.output_state.info(&self.pet.as_ref()?.output)?.name
+    }
+
+    fn visibility(&self) -> &'static str {
+        if self.hidden { "hidden" } else { "shown" }
+    }
+
     /**
-    `model`, `output`, `position` and `stance` lines, `key: value`. The position is where `mate move` and `mate sit`
-    take it: the contact under the hips, in logical pixels from the output's top left, so `mate move <x> <y>` puts
-    the model back there.
+    `model`, `output`, `position`, `stance`, `scale` and `visibility` lines, `key: value`. The position is where
+    `mate move` and `mate sit` take it: the contact under the hips, in logical pixels from the output's top left, so
+    `mate move <x> <y>` puts the model back there.
     */
     pub fn info(&self) -> String {
         let mut lines = vec![format!("model: {}", self.model.display())];
         if let Some(pet) = &self.pet {
-            let output = self.output_state.info(&pet.output).and_then(|i| i.name).unwrap_or_default();
+            let output = self.output_name().unwrap_or_default();
             let a = self.px(self.anchor(self.animator.stance()));
             let x = pet.origin.0 + self.carry.0 + a.0 - pet.area.x;
             let y = pet.origin.1 + self.carry.1 + a.1 - pet.area.y;
@@ -280,6 +294,8 @@ impl App {
             Stance::Walk(Side::Right) => "walk right",
         };
         lines.push(format!("stance: {stance}"));
+        lines.push(format!("scale: {:.2}", self.zoom));
+        lines.push(format!("visibility: {}", self.visibility()));
         lines.join("\n")
     }
 

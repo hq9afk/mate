@@ -40,16 +40,12 @@ const CHARACTER_HEIGHT: f64 = 500.0; // px
 const SILHOUETTE_BANDS: usize = 64; // rows in the click outline
 
 /**
-`mate [debug] [model]`: in the background, logging to `~/.local/state/mate/mate.log`; with `debug`, in the
-foreground, logging to the terminal too and with debug detail. `mate scale set <output> <scale>` and `mate scale info` set and show the scale per output. `mate visibility show|hide|toggle` shows or hides the running mate's model. `mate move [<output>] [<position>]` and `mate sit [<output>] [<side>]` move it. `mate info` shows its model, output, position and stance.
+Starts mate in the background, logging to `~/.local/state/mate/mate.log`; with `--debug`, in the foreground, logging to
+the terminal too and with debug detail. `cli::run` handles every other command.
 */
 fn main() {
-    let mut args: Vec<_> = std::env::args_os().skip(1).collect();
-    cli::run(&args);
-    let debug = args.first().is_some_and(|a| a == "debug");
-    if debug {
-        args.remove(0);
-    }
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let cli::Start { debug, model } = cli::run(&args);
     shell::daemon::init_log(debug);
     // Before the fork, so the refusal reaches the terminal.
     if !shell::daemon::lock_instance() {
@@ -58,7 +54,7 @@ fn main() {
     let socket = shell::daemon::command_socket();
     let settings = shell::settings::Settings::load();
     // Before the daemon leaves the working directory.
-    let path = std::path::absolute(model_path(args.pop(), settings.model.clone()))
+    let path = std::path::absolute(model_path(model, settings.model.clone()))
         .unwrap_or_else(|e| fail(&format!("bad model path: {e}")));
     // Before any thread starts, so the fork is sound.
     if !debug {
@@ -259,7 +255,7 @@ fn main() {
             fail(&format!("Wayland connection error: {e}"));
         }
     }
-    log::info!("surface closed, exiting");
+    log::info!("exiting");
 }
 
 /**
@@ -306,9 +302,12 @@ fn dispatch(queue: &mut EventQueue<App>, app: &mut App) -> Result<(), String> {
     while fds[1].revents != 0
         && let Some(Ok((n, from))) = app.socket.as_ref().map(|s| s.recv_from(&mut buf))
     {
-        let reply = app.command(&qh, &String::from_utf8_lossy(&buf[..n]));
-        // An unbound sender, like `mate scale`'s, has no path to answer.
-        if let (Some(reply), Some(to), Some(socket)) = (reply, from.as_pathname(), &app.socket)
+        let reply = match app.command(&qh, &String::from_utf8_lossy(&buf[..n])) {
+            Ok(r) => format!("ok {r}"),
+            Err(e) => format!("err {e}"),
+        };
+        // An unbound sender has no path to answer.
+        if let (Some(to), Some(socket)) = (from.as_pathname(), &app.socket)
             && let Err(e) = socket.send_to(reply.as_bytes(), to)
         {
             log::warn!("cannot reply to {}: {e}", to.display());
@@ -318,8 +317,8 @@ fn dispatch(queue: &mut EventQueue<App>, app: &mut App) -> Result<(), String> {
 }
 
 /// The given path, else `settings.toml`'s, else the installed default, else the copy in the source tree for development.
-fn model_path(arg: Option<std::ffi::OsString>, configured: Option<PathBuf>) -> PathBuf {
-    if let Some(path) = arg.map(PathBuf::from).or(configured) {
+fn model_path(arg: Option<PathBuf>, configured: Option<PathBuf>) -> PathBuf {
+    if let Some(path) = arg.or(configured) {
         return path;
     }
     let installed = Path::new("/usr/share/mate/keqing.vrm");

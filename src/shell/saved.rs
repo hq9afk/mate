@@ -79,7 +79,7 @@ pub fn load_scale() -> HashMap<String, f64> {
     read().map_or_default(|v| scale_in(&v))
 }
 
-/// Sets `output`'s scale in `state.json`, keeping the rest; for `mate scale` with no mate running.
+/// Sets `output`'s scale in `state.json`, keeping the rest; for `mate scale`, also with no mate running.
 pub fn store_scale(output: &str, value: f64) -> std::io::Result<()> {
     let mut v = read().filter(Value::is_object).unwrap_or_else(|| json!({}));
     let mut scale = scale_in(&v);

@@ -135,7 +135,7 @@ pub fn lock_instance() -> bool {
     }
 }
 
-/// `mate.sock`, where `mate scale`, `visibility` and `move` reach the running mate; call while holding the lock.
+/// `mate.sock`, where `cli` reaches the running mate; call while holding the lock.
 pub fn command_socket() -> Option<UnixDatagram> {
     let path = state_path("mate.sock");
     // Left by a mate that died; the lock says none runs.
