@@ -319,8 +319,10 @@ impl App {
         self.behaviour.reset(stance);
         self.carry = (0.0, 0.0);
         self.attached = attached.then_some((0.0, 0.0));
+        // At the scale still shown: a resize may be pending, and `apply_frame` corrects from there.
+        let k = self.shown_ppm / self.ppm;
         let now = self.px(w);
-        let origin = (waist.0 - now.0, waist.1 - now.1);
+        let origin = (waist.0 - now.0 * k, waist.1 - now.1 * k);
         let name = self.output_state.info(&output).and_then(|i| i.name).unwrap_or_default();
         log::info!("moving to {name} at {:.0}, {:.0}", origin.0, origin.1);
 
